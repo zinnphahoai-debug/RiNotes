@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/platform"]
+members = ["crates/core", "crates/platform", "crates/ui"]
 
 [workspace.package]
 edition = "2024"
@@ -26,6 +26,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rinotes-core = { path = "crates/core" }
 rinotes-platform = { path = "crates/platform" }
+rinotes-ui = { path = "crates/ui" }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"

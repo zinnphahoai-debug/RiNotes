@@ -1,0 +1,839 @@
+use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHPen};
+use windows::Win32::Foundation::{COLORREF, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
+    DT_VCENTER, DrawTextW, Ellipse, FF_SWISS, FW_BOLD, FW_NORMAL, FillRect, GetStockObject, HDC,
+    HGDIOBJ, LineTo, MoveToEx, NULL_PEN, OUT_DEFAULT_PRECIS, PS_INSIDEFRAME, PS_SOLID, Polygon,
+    RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows::core::PCWSTR;
+
+use crate::to_wide_null;
+
+pub const COLORKEY_TRANSPARENT: COLORREF = COLORREF(0x00FF00FF);
+pub const COLOR_PAPER_YELLOW: COLORREF = COLORREF(0x00CCF6FF); // #FFF6CC
+pub const COLOR_PAPER_FOLD: COLORREF = COLORREF(0x009AD8E8); // #E8D89A
+pub const COLOR_OUTLINE: COLORREF = COLORREF(0x003A3A3A); // #3A3A3A
+pub const COLOR_PIN_HEAD: COLORREF = COLORREF(0x004BB8F2); // #F2B84B
+pub const COLOR_PIN_HIGHLIGHT: COLORREF = COLORREF(0x008AE0FF); // #FFE08A
+pub const COLOR_TEXT: COLORREF = COLORREF(0x002B2B2B); // #2B2B2B
+pub const COLOR_HOVER_BG: COLORREF = COLORREF(0x00B8E8F5); // #F5E8B8
+
+/// Scales a device-independent pixel value to physical pixels at `dpi` (rounded to nearest).
+pub const fn scale_dip(dip: i32, dpi: u32) -> i32 {
+    ((dip as i64 * dpi as i64 + 48) / 96) as i32
+}
+
+/// Converts 8-bit RGB components to a Win32 `COLORREF` (`0x00BBGGRR`).
+pub const fn rgb_colorref(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
+}
+
+/// Integer rectangle with half-open `[left, right) x [top, bottom)` containment semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectI {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl RectI {
+    pub const fn width(&self) -> i32 {
+        if self.right > self.left {
+            self.right - self.left
+        } else {
+            0
+        }
+    }
+
+    pub const fn height(&self) -> i32 {
+        if self.bottom > self.top {
+            self.bottom - self.top
+        } else {
+            0
+        }
+    }
+
+    pub const fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+
+    const fn to_rect(self) -> RECT {
+        RECT {
+            left: self.left,
+            top: self.top,
+            right: self.right,
+            bottom: self.bottom,
+        }
+    }
+}
+
+/// Logical interaction zone returned by [`hit_test_note`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitZone {
+    None,
+    Interior,
+    Drag,
+    RollUpButton,
+    HideButton,
+    ResizeLeft,
+    ResizeRight,
+    ResizeTop,
+    ResizeBottom,
+    ResizeTopLeft,
+    ResizeTopRight,
+    ResizeBottomLeft,
+    ResizeBottomRight,
+}
+
+/// Scaled physical-pixel geometry for a floating pinned note window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteLayoutMetrics {
+    pub dpi: u32,
+    pub client_width: i32,
+    pub client_height: i32,
+    pub border_thickness: i32,
+    pub resize_grip: i32,
+    pub corner_radius: i32,
+    pub pin_rect: RectI,
+    pub card_rect: RectI,
+    pub drag_strip_rect: RectI,
+    pub roll_up_btn_rect: RectI,
+    pub hide_btn_rect: RectI,
+    pub editor_rect: RectI,
+    pub fold_size: i32,
+}
+
+/// Computes DPI-scaled card, push-pin, hover action, drag strip, fold, and editor regions.
+pub fn compute_note_layout(
+    client_width: i32,
+    client_height: i32,
+    dpi: u32,
+    rolled_up: bool,
+) -> NoteLayoutMetrics {
+    let safe_dpi = if dpi == 0 { 96 } else { dpi };
+    let width = client_width.max(0);
+    let height = client_height.max(0);
+
+    let border_thickness = scale_dip(2, safe_dpi).max(1);
+    let resize_grip = scale_dip(6, safe_dpi).max(2);
+    let corner_radius = scale_dip(10, safe_dpi);
+
+    let card_top = scale_dip(10, safe_dpi);
+    let card_inset_x = scale_dip(2, safe_dpi);
+    let card_inset_bottom = scale_dip(2, safe_dpi);
+    let card_right = (width - card_inset_x).max(card_inset_x);
+    let card_bottom = (height - card_inset_bottom).max(card_top);
+    let card_rect = RectI {
+        left: card_inset_x,
+        top: card_top,
+        right: card_right,
+        bottom: card_bottom,
+    };
+
+    let pin_w = scale_dip(16, safe_dpi);
+    let pin_h = scale_dip(16, safe_dpi);
+    let pin_left = (width - pin_w) / 2;
+    let pin_rect = RectI {
+        left: pin_left,
+        top: 0,
+        right: pin_left + pin_w,
+        bottom: pin_h.min(height),
+    };
+
+    let btn_size = scale_dip(20, safe_dpi);
+    let btn_gap = scale_dip(2, safe_dpi);
+    let btn_margin_right = border_thickness + scale_dip(6, safe_dpi);
+    let btn_top = if rolled_up {
+        card_rect.top + (card_rect.height() - btn_size).max(0) / 2
+    } else {
+        card_rect.top + border_thickness + scale_dip(4, safe_dpi)
+    };
+    let btn_bottom = (btn_top + btn_size).min(card_rect.bottom);
+
+    let hide_right = (card_rect.right - btn_margin_right).max(card_rect.left);
+    let hide_btn_rect = RectI {
+        left: (hide_right - btn_size).max(card_rect.left),
+        top: btn_top.min(card_rect.bottom),
+        right: hide_right,
+        bottom: btn_bottom.max(btn_top.min(card_rect.bottom)),
+    };
+
+    let roll_right = (hide_btn_rect.left - btn_gap).max(card_rect.left);
+    let roll_up_btn_rect = RectI {
+        left: (roll_right - btn_size).max(card_rect.left),
+        top: hide_btn_rect.top,
+        right: roll_right,
+        bottom: hide_btn_rect.bottom,
+    };
+
+    let drag_bottom = if rolled_up {
+        card_rect.bottom
+    } else {
+        (card_rect.top + border_thickness + scale_dip(26, safe_dpi)).min(card_rect.bottom)
+    };
+    let drag_strip_rect = RectI {
+        left: card_rect.left,
+        top: card_rect.top,
+        right: card_rect.right,
+        bottom: drag_bottom,
+    };
+
+    let (fold_size, editor_rect) = if rolled_up {
+        (
+            0,
+            RectI {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            },
+        )
+    } else {
+        let fold = scale_dip(18, safe_dpi);
+        let pad_x = border_thickness + scale_dip(10, safe_dpi);
+        let pad_bottom = border_thickness + fold + scale_dip(2, safe_dpi);
+        let ed_left = (card_rect.left + pad_x).min(card_rect.right);
+        let ed_top = (drag_strip_rect.bottom + scale_dip(2, safe_dpi)).min(card_rect.bottom);
+        let ed_right = (card_rect.right - pad_x).max(ed_left);
+        let ed_bottom = (card_rect.bottom - pad_bottom).max(ed_top);
+        (
+            fold,
+            RectI {
+                left: ed_left,
+                top: ed_top,
+                right: ed_right,
+                bottom: ed_bottom,
+            },
+        )
+    };
+
+    NoteLayoutMetrics {
+        dpi: safe_dpi,
+        client_width: width,
+        client_height: height,
+        border_thickness,
+        resize_grip,
+        corner_radius,
+        pin_rect,
+        card_rect,
+        drag_strip_rect,
+        roll_up_btn_rect,
+        hide_btn_rect,
+        editor_rect,
+        fold_size,
+    }
+}
+
+/// Resolves the interaction zone for a client-space point `(x, y)`.
+pub fn hit_test_note(layout: &NoteLayoutMetrics, x: i32, y: i32, rolled_up: bool) -> HitZone {
+    if layout.hide_btn_rect.contains(x, y) {
+        return HitZone::HideButton;
+    }
+    if layout.roll_up_btn_rect.contains(x, y) {
+        return HitZone::RollUpButton;
+    }
+    if layout.pin_rect.contains(x, y) {
+        return HitZone::Drag;
+    }
+    if !layout.card_rect.contains(x, y) {
+        return HitZone::None;
+    }
+
+    let near_left = x < layout.card_rect.left + layout.resize_grip;
+    let near_right = x >= layout.card_rect.right - layout.resize_grip;
+    let near_top = y < layout.card_rect.top + layout.resize_grip;
+    let near_bottom = y >= layout.card_rect.bottom - layout.resize_grip;
+
+    if rolled_up {
+        if near_left {
+            return HitZone::ResizeLeft;
+        }
+        if near_right {
+            return HitZone::ResizeRight;
+        }
+    } else {
+        match (near_left, near_right, near_top, near_bottom) {
+            (true, _, true, _) => return HitZone::ResizeTopLeft,
+            (_, true, true, _) => return HitZone::ResizeTopRight,
+            (true, _, _, true) => return HitZone::ResizeBottomLeft,
+            (_, true, _, true) => return HitZone::ResizeBottomRight,
+            (true, _, _, _) => return HitZone::ResizeLeft,
+            (_, true, _, _) => return HitZone::ResizeRight,
+            (_, _, true, _) => return HitZone::ResizeTop,
+            (_, _, _, true) => return HitZone::ResizeBottom,
+            _ => {}
+        }
+    }
+
+    if layout.drag_strip_rect.contains(x, y) {
+        return HitZone::Drag;
+    }
+
+    HitZone::Interior
+}
+
+/// Returns true when hovering `(x, y)` should reveal the top-right hover action buttons.
+pub fn is_hover_reveal_zone(zone: HitZone) -> bool {
+    matches!(
+        zone,
+        HitZone::Drag | HitZone::RollUpButton | HitZone::HideButton
+    )
+}
+
+/// Creates a DPI-scaled `Segoe UI` GDI font wrapped in [`OwnedHFont`].
+pub fn create_ui_font(dpi: u32, point_size: i32, bold: bool) -> OwnedHFont {
+    let safe_dpi = if dpi == 0 { 96 } else { dpi };
+    let height = -((point_size as i64 * safe_dpi as i64 + 36) / 72) as i32;
+    let weight = if bold { FW_BOLD.0 } else { FW_NORMAL.0 } as i32;
+    let face = to_wide_null("Segoe UI");
+
+    // SAFETY: `face` is a NUL-terminated UTF-16 string alive for the duration of `CreateFontW`.
+    // Ownership of the returned `HFONT` is transferred immediately into `OwnedHFont`.
+    let hfont = unsafe {
+        CreateFontW(
+            height,
+            0,
+            0,
+            0,
+            weight,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+            PCWSTR(face.as_ptr()),
+        )
+    };
+    OwnedHFont(hfont)
+}
+
+/// Restores a previously selected GDI object when dropped so newly created objects are never
+/// deleted while still selected into an `HDC`.
+struct SelectedGdiObject {
+    hdc: HDC,
+    previous: HGDIOBJ,
+}
+
+impl SelectedGdiObject {
+    fn select(hdc: HDC, object: HGDIOBJ) -> Self {
+        // SAFETY: Caller ensures `hdc` is a valid device context and `object` is a valid GDI
+        // object that outlives this guard.
+        let previous = unsafe { SelectObject(hdc, object) };
+        Self { hdc, previous }
+    }
+}
+
+impl Drop for SelectedGdiObject {
+    fn drop(&mut self) {
+        if !self.previous.0.is_null() {
+            // SAFETY: `self.hdc` is still valid while this guard drops, and `self.previous` was
+            // returned by `SelectObject` on this same `hdc`.
+            unsafe {
+                let _ = SelectObject(self.hdc, self.previous);
+            }
+        }
+    }
+}
+
+/// Paints the pastel pinned sticky note card, optional folded corner, push-pin, compact title,
+/// and hover-only action buttons using non-alpha GDI primitives for halo-free color keying.
+pub fn paint_pinned_note(
+    hdc: HDC,
+    layout: &NoteLayoutMetrics,
+    title: &str,
+    rolled_up: bool,
+    show_hover_buttons: bool,
+    hovered_zone: HitZone,
+) {
+    if layout.client_width <= 0 || layout.client_height <= 0 {
+        return;
+    }
+
+    // SAFETY: `CreateSolidBrush` takes a plain `COLORREF` value; ownership transfers to RAII.
+    let colorkey_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLORKEY_TRANSPARENT) });
+    let client_rc = RECT {
+        left: 0,
+        top: 0,
+        right: layout.client_width,
+        bottom: layout.client_height,
+    };
+    // SAFETY: `hdc` is a valid drawing DC, `client_rc` is valid on the stack, and
+    // `colorkey_brush.0` is a valid brush alive for this call.
+    unsafe {
+        let _ = FillRect(hdc, &client_rc, colorkey_brush.0);
+    }
+
+    // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
+    let paper_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PAPER_YELLOW) });
+    // SAFETY: See above.
+    let outline_pen =
+        OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, layout.border_thickness, COLOR_OUTLINE) });
+    // SAFETY: `GetStockObject(NULL_PEN)` returns a permanent stock object (must not be deleted).
+    let null_pen = unsafe { GetStockObject(NULL_PEN) };
+
+    // Card body.
+    {
+        let _brush_guard = SelectedGdiObject::select(hdc, paper_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, outline_pen.0.into());
+        let diameter = layout.corner_radius * 2;
+        // SAFETY: `hdc` is valid with `paper_brush` and `outline_pen` selected.
+        unsafe {
+            let _ = RoundRect(
+                hdc,
+                layout.card_rect.left,
+                layout.card_rect.top,
+                layout.card_rect.right,
+                layout.card_rect.bottom,
+                diameter,
+                diameter,
+            );
+        }
+    }
+
+    // Folded bottom-right paper corner (expanded state only).
+    if !rolled_up && layout.fold_size > 0 {
+        paint_folded_corner(hdc, layout, &colorkey_brush, null_pen);
+    }
+
+    // Rolled-up compact single-line title.
+    if rolled_up {
+        paint_rolled_up_title(hdc, layout, title);
+    }
+
+    // Hover-only top-right minimal actions.
+    if show_hover_buttons {
+        paint_hover_buttons(hdc, layout, rolled_up, hovered_zone, null_pen);
+    }
+
+    // Protruding push-pin drawn last so it overlaps the top card border cleanly.
+    paint_push_pin(hdc, layout, null_pen);
+}
+
+fn paint_folded_corner(
+    hdc: HDC,
+    layout: &NoteLayoutMetrics,
+    colorkey_brush: &OwnedHBrush,
+    null_pen: HGDIOBJ,
+) {
+    let half = layout.border_thickness / 2;
+    let r = layout.card_rect.right - half;
+    let b = layout.card_rect.bottom - half;
+    let f = layout.fold_size.min(layout.card_rect.width() / 3).min(layout.card_rect.height() / 3);
+    if f <= 2 {
+        return;
+    }
+
+    let x0 = r - f;
+    let y0 = b - f;
+
+    // Cut out the triangular corner behind the fold with the transparent color key (+1 on outer
+    // edges so Win32's exclusive right/bottom polygon fill clears the entire border corner).
+    let cutout = [
+        POINT {
+            x: x0,
+            y: layout.card_rect.bottom + 1,
+        },
+        POINT {
+            x: layout.card_rect.right + 1,
+            y: y0,
+        },
+        POINT {
+            x: layout.card_rect.right + 1,
+            y: layout.card_rect.bottom + 1,
+        },
+    ];
+    {
+        let _brush_guard = SelectedGdiObject::select(hdc, colorkey_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, null_pen);
+        // SAFETY: `hdc` is valid and `cutout` is a 3-point stack slice.
+        unsafe {
+            let _ = Polygon(hdc, &cutout);
+        }
+    }
+
+    // SAFETY: Creating solid brush/pen for the folded triangle; owned by RAII guards.
+    let fold_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PAPER_FOLD) });
+    // SAFETY: See above.
+    let fold_pen =
+        OwnedHPen(unsafe { CreatePen(PS_SOLID, layout.border_thickness, COLOR_OUTLINE) });
+    let flap = [
+        POINT { x: x0, y: b },
+        POINT { x: x0, y: y0 },
+        POINT { x: r, y: y0 },
+    ];
+    {
+        let _brush_guard = SelectedGdiObject::select(hdc, fold_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, fold_pen.0.into());
+        // SAFETY: `hdc` is valid and `flap` is a 3-point stack slice.
+        unsafe {
+            let _ = Polygon(hdc, &flap);
+        }
+    }
+}
+
+fn paint_rolled_up_title(hdc: HDC, layout: &NoteLayoutMetrics, title: &str) {
+    let font = create_ui_font(layout.dpi, 9, false);
+    let _font_guard = SelectedGdiObject::select(hdc, font.0.into());
+
+    let text_left = layout.card_rect.left + layout.border_thickness + scale_dip(10, layout.dpi);
+    let text_right = (layout.roll_up_btn_rect.left - scale_dip(4, layout.dpi)).max(text_left);
+    let text_top = (layout.pin_rect.bottom - scale_dip(2, layout.dpi)).max(layout.card_rect.top);
+    let text_bottom = (layout.card_rect.bottom - layout.border_thickness).max(text_top);
+    let mut text_rc = RectI {
+        left: text_left,
+        top: text_top,
+        right: text_right,
+        bottom: text_bottom,
+    }
+    .to_rect();
+
+    let mut wide: Vec<u16> = title.encode_utf16().collect();
+    if wide.is_empty() {
+        return;
+    }
+
+    // SAFETY: `hdc` is valid with `font` selected; `wide` and `text_rc` are valid mutable stack
+    // buffers alive for the duration of `DrawTextW`.
+    unsafe {
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, COLOR_TEXT);
+        let _ = DrawTextW(
+            hdc,
+            &mut wide,
+            &mut text_rc,
+            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
+}
+
+fn paint_hover_buttons(
+    hdc: HDC,
+    layout: &NoteLayoutMetrics,
+    rolled_up: bool,
+    hovered_zone: HitZone,
+    null_pen: HGDIOBJ,
+) {
+    // SAFETY: Creating hover background brush and crisp glyph pen wrapped in RAII.
+    let hover_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_HOVER_BG) });
+    let stroke = scale_dip(1, layout.dpi).max(1);
+    // SAFETY: See above.
+    let glyph_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stroke, COLOR_OUTLINE) });
+    let pill_radius = scale_dip(4, layout.dpi);
+
+    for (rect, zone) in [
+        (layout.roll_up_btn_rect, HitZone::RollUpButton),
+        (layout.hide_btn_rect, HitZone::HideButton),
+    ] {
+        if rect.width() <= 4 || rect.height() <= 4 {
+            continue;
+        }
+        if hovered_zone == zone {
+            let _brush_guard = SelectedGdiObject::select(hdc, hover_brush.0.into());
+            let _pen_guard = SelectedGdiObject::select(hdc, null_pen);
+            // SAFETY: `hdc` is valid with `hover_brush` and `null_pen` selected.
+            unsafe {
+                let _ = RoundRect(
+                    hdc,
+                    rect.left,
+                    rect.top,
+                    rect.right,
+                    rect.bottom,
+                    pill_radius,
+                    pill_radius,
+                );
+            }
+        }
+
+        let _pen_guard = SelectedGdiObject::select(hdc, glyph_pen.0.into());
+        let cx = (rect.left + rect.right) / 2;
+        let cy = (rect.top + rect.bottom) / 2;
+        let half = (rect.width().min(rect.height()) / 5).max(2);
+
+        if zone == HitZone::RollUpButton {
+            // Up chevron when expanded (roll up), down chevron when rolled up (expand).
+            let tip_y = if rolled_up {
+                cy + half / 2 + 1
+            } else {
+                cy - half / 2 - 1
+            };
+            let wing_y = if rolled_up {
+                cy - half / 2
+            } else {
+                cy + half / 2
+            };
+            draw_line(hdc, cx - half, wing_y, cx, tip_y);
+            draw_line(hdc, cx, tip_y, cx + half, wing_y);
+        } else {
+            // Minimal crisp `×` glyph.
+            draw_line(hdc, cx - half, cy - half, cx + half + 1, cy + half + 1);
+            draw_line(hdc, cx + half, cy - half, cx - half - 1, cy + half + 1);
+        }
+    }
+}
+
+fn paint_push_pin(hdc: HDC, layout: &NoteLayoutMetrics, null_pen: HGDIOBJ) {
+    let cx = (layout.pin_rect.left + layout.pin_rect.right) / 2;
+    let head_r = scale_dip(6, layout.dpi).max(4);
+    let head_top = layout.pin_rect.top;
+    let head_bottom = (head_top + head_r * 2).min(layout.pin_rect.bottom);
+    let stem_bottom = (layout.pin_rect.bottom - scale_dip(1, layout.dpi)).max(head_bottom);
+
+    let stem_width = scale_dip(2, layout.dpi).max(1);
+    // SAFETY: Creating push-pin brushes and pens wrapped immediately in RAII types.
+    let outline_pen =
+        OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, layout.border_thickness, COLOR_OUTLINE) });
+    // SAFETY: See above.
+    let stem_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stem_width, COLOR_OUTLINE) });
+    // SAFETY: See above.
+    let pin_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PIN_HEAD) });
+    // SAFETY: See above.
+    let highlight_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PIN_HIGHLIGHT) });
+    // SAFETY: See above.
+    let pinhole_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_OUTLINE) });
+
+    // Dark pin stem and pinhole dot touching the top paper edge.
+    {
+        let _pen_guard = SelectedGdiObject::select(hdc, stem_pen.0.into());
+        draw_line(hdc, cx, (head_bottom - 1).max(head_top), cx, stem_bottom);
+    }
+    {
+        let dot_r = scale_dip(2, layout.dpi).max(1);
+        let _brush_guard = SelectedGdiObject::select(hdc, pinhole_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, null_pen);
+        // SAFETY: `hdc` is valid with `pinhole_brush` and `null_pen` selected.
+        unsafe {
+            let _ = Ellipse(
+                hdc,
+                cx - dot_r,
+                stem_bottom - dot_r,
+                cx + dot_r + 1,
+                stem_bottom + dot_r,
+            );
+        }
+    }
+
+    // Round coral-gold/amber pastel pin head.
+    {
+        let _brush_guard = SelectedGdiObject::select(hdc, pin_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, outline_pen.0.into());
+        // SAFETY: `hdc` is valid with `pin_brush` and `outline_pen` selected.
+        unsafe {
+            let _ = Ellipse(hdc, cx - head_r, head_top, cx + head_r + 1, head_bottom + 1);
+        }
+    }
+
+    // Upper-left crisp highlight spot (non-alpha).
+    {
+        let hl_r = (head_r / 3).max(2);
+        let hl_cx = cx - head_r / 3;
+        let hl_cy = head_top + head_r * 2 / 3;
+        let _brush_guard = SelectedGdiObject::select(hdc, highlight_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, null_pen);
+        // SAFETY: `hdc` is valid with `highlight_brush` and `null_pen` selected.
+        unsafe {
+            let _ = Ellipse(hdc, hl_cx - hl_r, hl_cy - hl_r, hl_cx + hl_r, hl_cy + hl_r);
+        }
+    }
+}
+
+fn draw_line(hdc: HDC, x1: i32, y1: i32, x2: i32, y2: i32) {
+    // SAFETY: Caller ensures `hdc` is a valid device context with the desired pen selected.
+    unsafe {
+        let _ = MoveToEx(hdc, x1, y1, None);
+        let _ = LineTo(hdc, x2, y2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rinotes_core::geometry::ROLLED_UP_HEIGHT_DIP;
+
+    use super::*;
+
+    #[test]
+    fn layout_scales_cleanly_at_96_and_144_dpi() {
+        let l96 = compute_note_layout(280, 260, 96, false);
+        let l144 = compute_note_layout(420, 390, 144, false);
+
+        assert_eq!(COLOR_PAPER_YELLOW, rgb_colorref(0xFF, 0xF6, 0xCC));
+        assert_eq!(COLOR_PAPER_FOLD, rgb_colorref(0xE8, 0xD8, 0x9A));
+        assert_eq!(COLOR_OUTLINE, rgb_colorref(0x3A, 0x3A, 0x3A));
+        assert_eq!(COLOR_PIN_HEAD, rgb_colorref(0xF2, 0xB8, 0x4B));
+        assert_eq!(COLOR_PIN_HIGHLIGHT, rgb_colorref(0xFF, 0xE0, 0x8A));
+        assert_eq!(COLOR_TEXT, rgb_colorref(0x2B, 0x2B, 0x2B));
+        assert_eq!(COLOR_HOVER_BG, rgb_colorref(0xF5, 0xE8, 0xB8));
+
+        for layout in [&l96, &l144] {
+            assert!(
+                layout.pin_rect.top < layout.card_rect.top,
+                "push-pin must protrude above card edge: {layout:?}"
+            );
+            assert!(layout.editor_rect.left > layout.card_rect.left);
+            assert!(layout.editor_rect.top > layout.card_rect.top);
+            assert!(layout.editor_rect.right < layout.card_rect.right);
+            assert!(layout.editor_rect.bottom < layout.card_rect.bottom);
+            assert!(layout.editor_rect.width() > 0);
+            assert!(layout.editor_rect.height() > 0);
+            assert!(layout.fold_size > 0);
+        }
+
+        let assert_approx_1_5x = |v96: i32, v144: i32, label: &str| {
+            let expected = (v96 as f64) * 1.5;
+            assert!(
+                ((v144 as f64) - expected).abs() <= 1.5,
+                "{label}: expected ~{expected}, got {v144} (base {v96})"
+            );
+        };
+
+        assert_approx_1_5x(l96.border_thickness, l144.border_thickness, "border_thickness");
+        assert_approx_1_5x(l96.resize_grip, l144.resize_grip, "resize_grip");
+        assert_approx_1_5x(l96.corner_radius, l144.corner_radius, "corner_radius");
+        assert_approx_1_5x(l96.fold_size, l144.fold_size, "fold_size");
+        assert_approx_1_5x(l96.card_rect.top, l144.card_rect.top, "card_rect.top");
+        assert_approx_1_5x(l96.pin_rect.width(), l144.pin_rect.width(), "pin_rect.width");
+        assert_approx_1_5x(
+            l96.pin_rect.height(),
+            l144.pin_rect.height(),
+            "pin_rect.height",
+        );
+        assert_approx_1_5x(
+            l96.editor_rect.width(),
+            l144.editor_rect.width(),
+            "editor_rect.width",
+        );
+        assert_approx_1_5x(
+            l96.editor_rect.height(),
+            l144.editor_rect.height(),
+            "editor_rect.height",
+        );
+    }
+
+    #[test]
+    fn rolled_up_layout_hides_editor_and_suppresses_vertical_resize() {
+        let height = scale_dip(ROLLED_UP_HEIGHT_DIP, 96);
+        let layout = compute_note_layout(280, height, 96, true);
+
+        assert!(layout.editor_rect.width() == 0 || layout.editor_rect.height() == 0);
+        assert_eq!(layout.fold_size, 0);
+        assert!(layout.pin_rect.top < layout.card_rect.top);
+
+        let mid_x = (layout.card_rect.left + layout.card_rect.right) / 2;
+        let top_edge_away_from_pin = layout.card_rect.left + layout.resize_grip + 10;
+        let bottom_y = layout.card_rect.bottom - 1;
+        let top_y = layout.card_rect.top;
+
+        for (x, y) in [
+            (top_edge_away_from_pin, top_y),
+            (mid_x, bottom_y),
+            (layout.card_rect.left, top_y),
+            (layout.card_rect.right - 1, top_y),
+            (layout.card_rect.left, bottom_y),
+            (layout.card_rect.right - 1, bottom_y),
+        ] {
+            let zone = hit_test_note(&layout, x, y, true);
+            assert!(
+                !matches!(
+                    zone,
+                    HitZone::ResizeTop
+                        | HitZone::ResizeBottom
+                        | HitZone::ResizeTopLeft
+                        | HitZone::ResizeTopRight
+                        | HitZone::ResizeBottomLeft
+                        | HitZone::ResizeBottomRight
+                ),
+                "unexpected vertical resize zone {zone:?} at ({x}, {y})"
+            );
+        }
+
+        let mid_y = (layout.card_rect.top + layout.card_rect.bottom) / 2;
+        assert_eq!(
+            hit_test_note(&layout, layout.card_rect.left, mid_y, true),
+            HitZone::ResizeLeft
+        );
+        assert_eq!(
+            hit_test_note(&layout, layout.card_rect.right - 1, mid_y, true),
+            HitZone::ResizeRight
+        );
+    }
+
+    #[test]
+    fn hit_test_returns_expected_zones_for_pin_buttons_edges_and_outside() {
+        let layout = compute_note_layout(280, 260, 96, false);
+
+        // Pin -> Drag (even where pin protrudes above card_rect).
+        let pin_cx = (layout.pin_rect.left + layout.pin_rect.right) / 2;
+        assert_eq!(
+            hit_test_note(&layout, pin_cx, layout.pin_rect.top, false),
+            HitZone::Drag
+        );
+
+        // Hover action buttons.
+        assert_eq!(
+            hit_test_note(
+                &layout,
+                layout.hide_btn_rect.left + 1,
+                layout.hide_btn_rect.top + 1,
+                false
+            ),
+            HitZone::HideButton
+        );
+        assert_eq!(
+            hit_test_note(
+                &layout,
+                layout.roll_up_btn_rect.left + 1,
+                layout.roll_up_btn_rect.top + 1,
+                false
+            ),
+            HitZone::RollUpButton
+        );
+
+        // Transparent corners beside pin -> None.
+        assert_eq!(hit_test_note(&layout, 0, 0, false), HitZone::None);
+        assert_eq!(
+            hit_test_note(&layout, layout.client_width - 1, 0, false),
+            HitZone::None
+        );
+
+        // Drag strip (inside card, below top resize grip, away from buttons).
+        let drag_x = layout.card_rect.left + layout.resize_grip + 10;
+        let drag_y = layout.card_rect.top + layout.resize_grip + 4;
+        assert_eq!(hit_test_note(&layout, drag_x, drag_y, false), HitZone::Drag);
+
+        // Interior.
+        let int_x = (layout.editor_rect.left + layout.editor_rect.right) / 2;
+        let int_y = (layout.editor_rect.top + layout.editor_rect.bottom) / 2;
+        assert_eq!(hit_test_note(&layout, int_x, int_y, false), HitZone::Interior);
+
+        // All 8 resize edges & corners.
+        let l = layout.card_rect.left;
+        let r = layout.card_rect.right - 1;
+        let t = layout.card_rect.top;
+        let b = layout.card_rect.bottom - 1;
+        let mid_x = (l + r) / 2;
+        let mid_y = (t + b) / 2;
+
+        assert_eq!(hit_test_note(&layout, l, t, false), HitZone::ResizeTopLeft);
+        assert_eq!(hit_test_note(&layout, r, t, false), HitZone::ResizeTopRight);
+        assert_eq!(hit_test_note(&layout, l, b, false), HitZone::ResizeBottomLeft);
+        assert_eq!(
+            hit_test_note(&layout, r, b, false),
+            HitZone::ResizeBottomRight
+        );
+        assert_eq!(hit_test_note(&layout, l, mid_y, false), HitZone::ResizeLeft);
+        assert_eq!(
+            hit_test_note(&layout, r, mid_y, false),
+            HitZone::ResizeRight
+        );
+        assert_eq!(
+            hit_test_note(&layout, l + layout.resize_grip + 10, t, false),
+            HitZone::ResizeTop
+        );
+        assert_eq!(hit_test_note(&layout, mid_x, b, false), HitZone::ResizeBottom);
+    }
+}

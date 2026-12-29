@@ -51,6 +51,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinotes-ui"
+version = "0.1.0"
+dependencies = [
+ "rinotes-core",
+ "rinotes-platform",
+ "windows",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
