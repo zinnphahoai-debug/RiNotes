@@ -23,10 +23,12 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+    REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
@@ -58,6 +60,8 @@ const UNINSTALL_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Un
 const ESTIMATED_OVERHEAD_BYTES: usize = 650_000;
 const TERMINATE_WAIT_MS: u32 = 3000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const FACILITY_WIN32_MASK: u32 = 0xFFFF_0000;
+const FACILITY_WIN32_PREFIX: u32 = 0x8007_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -226,8 +230,20 @@ fn path_to_wide_null(path: &Path) -> Vec<u16> {
     wide
 }
 
+fn extract_win32_error(err: &windows::core::Error) -> Option<u32> {
+    let raw = err.code().0 as u32;
+    if (raw & FACILITY_WIN32_MASK) == FACILITY_WIN32_PREFIX {
+        Some(raw & 0xFFFF)
+    } else {
+        None
+    }
+}
+
 fn win32_io_error(err: windows::core::Error) -> io::Error {
-    io::Error::from_raw_os_error(err.code().0)
+    match extract_win32_error(&err) {
+        Some(code) => io::Error::from_raw_os_error(code as i32),
+        None => io::Error::other(err),
+    }
 }
 
 fn show_message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
@@ -307,7 +323,8 @@ fn query_process_image_path(process: HANDLE) -> Option<PathBuf> {
                 return Some(path);
             }
             Err(err)
-                if err.code().0 == ERROR_INSUFFICIENT_BUFFER.0 as i32 && buf.len() < 32_768 =>
+                if extract_win32_error(&err) == Some(ERROR_INSUFFICIENT_BUFFER.0)
+                    && buf.len() < 32_768 =>
             {
                 buf.resize(buf.len() * 2, 0);
             }
@@ -589,6 +606,56 @@ fn register_uninstall_entry(paths: &InstallPaths, payload_len: usize) -> io::Res
     Ok(())
 }
 
+fn has_hkcu_value(subkey: &str, name: &str) -> io::Result<bool> {
+    let wide_subkey = to_wide_null(subkey);
+    let mut raw_key = HKEY::default();
+    // SAFETY: `wide_subkey` is NUL-terminated UTF-16 and `raw_key` is a valid stack out-pointer.
+    let err = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide_subkey.as_ptr()),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut raw_key,
+        )
+    };
+    if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
+        return Ok(false);
+    }
+    if err.is_err() {
+        return Err(io::Error::from_raw_os_error(err.0 as i32));
+    }
+    let key = OwnedHKey(raw_key);
+
+    let wide_name = to_wide_null(name);
+    let mut value_type = REG_VALUE_TYPE::default();
+    let mut data_len = 0u32;
+    // SAFETY: `key.0` is valid with `KEY_QUERY_VALUE`, `wide_name` is NUL-terminated UTF-16, and
+    // passing `None` for the data buffer queries only value type and byte length into stack locals.
+    let err = unsafe {
+        RegQueryValueExW(
+            key.0,
+            PCWSTR(wide_name.as_ptr()),
+            None,
+            Some(&mut value_type),
+            None,
+            Some(&mut data_len),
+        )
+    };
+    if err == ERROR_FILE_NOT_FOUND {
+        return Ok(false);
+    }
+    if err.is_err() {
+        return Err(io::Error::from_raw_os_error(err.0 as i32));
+    }
+
+    Ok(value_type == REG_SZ && data_len > size_of::<u16>() as u32)
+}
+
+fn should_register_startup(silent: bool, settings_exists: bool, run_entry_exists: bool) -> bool {
+    !(silent && settings_exists && !run_entry_exists)
+}
+
 fn register_startup_entry(app_exe: &Path) -> io::Result<()> {
     let key = create_hkcu_key(RUN_SUBKEY)?;
     let value = RegValue::Sz(format_quoted_exe(app_exe));
@@ -631,31 +698,59 @@ fn remove_file_if_exists(path: &Path) -> io::Result<()> {
 fn has_unsafe_cmd_chars(path: &Path) -> bool {
     path.to_string_lossy()
         .chars()
-        .any(|ch| matches!(ch, '"' | '\r' | '\n' | '\0'))
+        .any(|ch| matches!(ch, '"' | '%' | '!' | '\r' | '\n' | '\0'))
+}
+
+fn system32_dir() -> io::Result<PathBuf> {
+    let mut buf = vec![0u16; 260];
+    // SAFETY: `buf` is a valid writable UTF-16 buffer for `GetSystemDirectoryW`.
+    let written = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if written == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if written >= buf.len() {
+        buf.resize(written + 1, 0);
+        // SAFETY: `buf` was resized to hold the required directory length plus the NUL terminator.
+        let retry = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+        if retry == 0 || retry >= buf.len() {
+            return Err(io::Error::last_os_error());
+        }
+        return Ok(PathBuf::from(OsString::from_wide(&buf[..retry])));
+    }
+    Ok(PathBuf::from(OsString::from_wide(&buf[..written])))
 }
 
 fn schedule_self_cleanup(uninstaller_exe: &Path, install_dir: &Path) -> io::Result<()> {
-    if has_unsafe_cmd_chars(uninstaller_exe) || has_unsafe_cmd_chars(install_dir) {
+    let system32 = system32_dir()?;
+    let cmd_path = system32.join("cmd.exe");
+    let ping_path = system32.join("ping.exe");
+    if !cmd_path.is_file() || !ping_path.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Không tìm thấy cmd.exe hoặc ping.exe trong thư mục System32",
+        ));
+    }
+    if has_unsafe_cmd_chars(&ping_path)
+        || has_unsafe_cmd_chars(uninstaller_exe)
+        || has_unsafe_cmd_chars(install_dir)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Đường dẫn gỡ cài đặt chứa ký tự không an toàn",
         ));
     }
 
-    let cmd_path = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("cmd.exe"))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("cmd.exe"));
-
-    // Outer quotes prevent cmd.exe /C from stripping the quotes around the file paths when `&`
-    // is present in the command line.
+    // `/D` disables AutoRun. Outer quotes prevent cmd.exe /C from stripping the inner quotes when
+    // `&` is present in the command line.
     let raw_cmd = format!(
-        "/C \"ping -n 2 127.0.0.1 >nul & del /f /q \"{}\" & rmdir \"{}\"\"",
+        "/D /C \"\"{}\" -n 2 127.0.0.1 >nul & del /f /q \"{}\" & rmdir \"{}\"\"",
+        ping_path.display(),
         uninstaller_exe.display(),
         install_dir.display()
     );
 
     Command::new(cmd_path)
+        .current_dir(&system32)
         .raw_arg(raw_cmd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -711,7 +806,12 @@ fn run_install(silent: bool) -> io::Result<()> {
     )?;
 
     register_uninstall_entry(&paths, RINOTES_EXE.len())?;
-    register_startup_entry(&paths.app_exe)?;
+
+    let settings_exists = paths.data_dir.join("settings.json").is_file();
+    let run_entry_exists = has_hkcu_value(RUN_SUBKEY, APP_NAME)?;
+    if should_register_startup(silent, settings_exists, run_entry_exists) {
+        register_startup_entry(&paths.app_exe)?;
+    }
 
     if !silent {
         launch_app(&paths.app_exe, &paths.install_dir)?;
@@ -898,5 +998,56 @@ mod tests {
             find("EstimatedSize"),
             Some(RegValue::Dword(((500_000 + 650_000) / 1024) as u32))
         );
+    }
+
+    #[test]
+    fn has_unsafe_cmd_chars_rejects_expansion_and_control_chars() {
+        for bad in [
+            r#"C:\Users\a"b\RiNotes"#,
+            r"C:\Users\%USERNAME%\RiNotes",
+            r"C:\Users\a!b\RiNotes",
+            "C:\\Users\\a\rb\\RiNotes",
+            "C:\\Users\\a\nb\\RiNotes",
+            "C:\\Users\\a\0b\\RiNotes",
+        ] {
+            assert!(
+                has_unsafe_cmd_chars(Path::new(bad)),
+                "expected unsafe path to be rejected: {bad:?}"
+            );
+        }
+
+        assert!(!has_unsafe_cmd_chars(Path::new(
+            r"C:\Users\Nguyễn Văn A\AppData\Local\Programs\RiNotes\rinotes-uninstall.exe"
+        )));
+    }
+
+    #[test]
+    fn extract_win32_error_unwraps_only_facility_win32() {
+        use windows::core::HRESULT;
+
+        let insufficient = windows::core::Error::from_hresult(HRESULT(0x8007_007Au32 as i32));
+        assert_eq!(
+            extract_win32_error(&insufficient),
+            Some(ERROR_INSUFFICIENT_BUFFER.0)
+        );
+        assert_eq!(
+            win32_io_error(insufficient).raw_os_error(),
+            Some(ERROR_INSUFFICIENT_BUFFER.0 as i32)
+        );
+
+        let non_win32 = windows::core::Error::from_hresult(HRESULT(0x8000_007Au32 as i32));
+        assert_eq!(extract_win32_error(&non_win32), None);
+        assert_eq!(
+            win32_io_error(non_win32).kind(),
+            io::ErrorKind::Other
+        );
+    }
+
+    #[test]
+    fn should_register_startup_respects_disabled_autostart_on_silent_update() {
+        assert!(should_register_startup(false, true, false));
+        assert!(should_register_startup(true, false, false));
+        assert!(should_register_startup(true, true, true));
+        assert!(!should_register_startup(true, true, false));
     }
 }
