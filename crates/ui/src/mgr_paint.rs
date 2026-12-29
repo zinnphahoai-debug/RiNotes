@@ -1402,13 +1402,13 @@ impl D2dManagerRenderer {
         let mut pill_x = layout.storage_card_rect.left + 16.0;
         let pill_y = layout.storage_card_rect.top + 66.0;
         for label in ROADMAP_PILLS {
-            let pw = label.chars().count() as f32 * 6.0 + 18.0;
+            let pw = label.chars().count() as f32 * 6.0 + 14.0;
             let prc = RectF::from_xywh(pill_x, pill_y, pw, 22.0);
             if prc.right <= layout.storage_card_rect.right - 12.0 {
                 fill_round_rect(rt, brush, prc, 11.0, BG_SEARCH);
                 self.draw_text(rt, brush, label, &self.formats.ui_small_center, prc, TEXT_MUTED);
             }
-            pill_x = prc.right + 6.0;
+            pill_x = prc.right + 4.0;
         }
 
         // SAFETY: Matches `PushAxisAlignedClip` above.

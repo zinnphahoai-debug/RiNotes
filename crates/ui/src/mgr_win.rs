@@ -105,7 +105,7 @@ pub enum ManagerUiEvent {
     NewNote,
     OpenNote(NoteId),
     RollUpNote(NoteId),
-    ToggleNoteVisibility(NoteId),
+    HideNote(NoteId),
     SetNoteTheme(NoteId, String),
     DeleteNote(NoteId),
     ShowAll,
@@ -420,6 +420,24 @@ impl ManagerWindow {
                 None,
             );
         }
+        if repaint {
+            invalidate(self.hwnd);
+        }
+    }
+
+    /// Hides the `"Đã lưu"` badge and cancels its auto-dismiss timer when saving fails.
+    pub fn clear_saved_badge(&self) {
+        // SAFETY: `self.hwnd` is valid; stopping an unarmed timer is a safe no-op.
+        unsafe {
+            if !self.hwnd.0.is_null() && IsWindow(Some(self.hwnd)).as_bool() {
+                let _ = KillTimer(Some(self.hwnd), SAVED_BADGE_TIMER_ID);
+            }
+        }
+        let repaint = window_state(self.hwnd).is_some_and(|state| {
+            let mut inner = state.inner.borrow_mut();
+            let was_shown = std::mem::replace(&mut inner.show_saved_badge, false);
+            was_shown && inner.tab == ManagerTab::Settings
+        });
         if repaint {
             invalidate(self.hwnd);
         }
@@ -997,7 +1015,13 @@ fn confirm_and_delete_note(hwnd: HWND, note_id: NoteId) {
             .notes
             .iter()
             .find(|n| n.id == note_id)
-            .map(|n| derive_title(&n.content, DEFAULT_TITLE_MAX_CHARS))
+            .map(|n| {
+                if n.content.trim().is_empty() {
+                    "Ghi chú trống".to_string()
+                } else {
+                    derive_title(&n.content, DEFAULT_TITLE_MAX_CHARS)
+                }
+            })
     });
     let display_title = title.unwrap_or_else(|| note_id.clone());
     let prompt = format!("Bạn có chắc chắn muốn xóa vĩnh viễn ghi chú \"{display_title}\"?");
@@ -1066,13 +1090,12 @@ fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
         "Cuộn gọn"
     };
 
-    if append_menu_item(menu.get(), CMD_OPEN, "Mở / Đưa lên trước", false).is_none()
-        || append_menu_item(menu.get(), CMD_ROLL_UP, roll_label, false).is_none()
-    {
+    if append_menu_item(menu.get(), CMD_OPEN, "Mở / Đưa lên trước", false).is_none() {
         return;
     }
     if visibility != Visibility::Hidden
-        && append_menu_item(menu.get(), CMD_HIDE, "Ẩn ghi chú", false).is_none()
+        && (append_menu_item(menu.get(), CMD_ROLL_UP, roll_label, false).is_none()
+            || append_menu_item(menu.get(), CMD_HIDE, "Ẩn ghi chú", false).is_none())
     {
         return;
     }
@@ -1110,7 +1133,7 @@ fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
     match selected {
         CMD_OPEN => emit_event(hwnd, ManagerUiEvent::OpenNote(note_id)),
         CMD_ROLL_UP => emit_event(hwnd, ManagerUiEvent::RollUpNote(note_id)),
-        CMD_HIDE => emit_event(hwnd, ManagerUiEvent::ToggleNoteVisibility(note_id)),
+        CMD_HIDE => emit_event(hwnd, ManagerUiEvent::HideNote(note_id)),
         CMD_DELETE => confirm_and_delete_note(hwnd, note_id),
         other => {
             if let Some((_, theme_id, _)) = THEME_MENU_ITEMS.iter().find(|(id, _, _)| *id == other)
@@ -1446,6 +1469,88 @@ fn lparam_point_signed(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
+fn handle_lbutton_down(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+    let (px_x, px_y) = lparam_point_signed(lparam);
+    let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
+    let dip_x = px_to_dip(px_x, dpi);
+    let dip_y = px_to_dip(px_y, dpi);
+
+    let hit = hit_test_active_tab(hwnd, dip_x, dip_y);
+    match hit {
+        ManagerHit::SearchBox => {
+            focus_search(hwnd);
+            return LRESULT(0);
+        }
+        ManagerHit::ScrollbarThumb => {
+            // SAFETY: Blur any focused search edit before dragging scrollbar.
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+            if let Some((_tab, _track, thumb, _max_scroll)) = active_scrollbar_metrics(hwnd) {
+                if let Some(state) = window_state(hwnd) {
+                    let mut inner = state.inner.borrow_mut();
+                    inner.dragging_scrollbar = true;
+                    inner.scrollbar_grab_offset_dip = dip_y - thumb.top;
+                    inner.pressed = ManagerHit::ScrollbarThumb;
+                    inner.hovered = ManagerHit::ScrollbarThumb;
+                }
+                // SAFETY: Captures drag until `WM_LBUTTONUP` / `WM_CAPTURECHANGED`.
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+                invalidate(hwnd);
+            }
+            return LRESULT(0);
+        }
+        ManagerHit::ScrollbarTrack => {
+            // SAFETY: Blur any focused search edit on scrollbar track click.
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+            if let Some((tab, track, thumb, max_scroll)) = active_scrollbar_metrics(hwnd) {
+                let new_scroll = scrollbar_scroll_from_thumb_top(
+                    dip_y - thumb.height() * 0.5,
+                    track,
+                    thumb.height(),
+                    max_scroll,
+                );
+                set_active_scroll(hwnd, tab, new_scroll);
+                invalidate(hwnd);
+            }
+            return LRESULT(0);
+        }
+        ManagerHit::SearchClear => {}
+        _ => {
+            // SAFETY: Blur any focused child `EDIT` on non-edit clicks.
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+        }
+    }
+
+    if let Some(state) = window_state(hwnd) {
+        let mut inner = state.inner.borrow_mut();
+        match &hit {
+            ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => {
+                inner.selected_note_id = Some(id.clone());
+            }
+            _ => {}
+        }
+        if hit != ManagerHit::None {
+            inner.hovered = hit.clone();
+            inner.pressed = hit;
+        }
+    }
+    if window_state(hwnd).is_some_and(|s| s.inner.borrow().pressed != ManagerHit::None) {
+        // SAFETY: Captures press so dragging off a control cancels cleanly on release.
+        unsafe {
+            let _ = SetCapture(hwnd);
+        }
+    }
+    invalidate(hwnd);
+    LRESULT(0)
+}
+
 fn set_active_scroll(hwnd: HWND, tab: ManagerTab, new_scroll: f32) -> bool {
     window_state(hwnd).is_some_and(|s| {
         let mut inner = s.inner.borrow_mut();
@@ -1772,88 +1877,7 @@ unsafe extern "system" fn manager_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
-            let (px_x, px_y) = lparam_point_signed(lparam);
-            let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
-            let dip_x = px_to_dip(px_x, dpi);
-            let dip_y = px_to_dip(px_y, dpi);
-
-            let hit = hit_test_active_tab(hwnd, dip_x, dip_y);
-            match hit {
-                ManagerHit::SearchBox => {
-                    focus_search(hwnd);
-                    return LRESULT(0);
-                }
-                ManagerHit::ScrollbarThumb => {
-                    // SAFETY: Blur any focused search edit before dragging scrollbar.
-                    unsafe {
-                        let _ = SetFocus(Some(hwnd));
-                    }
-                    if let Some((_tab, _track, thumb, _max_scroll)) = active_scrollbar_metrics(hwnd)
-                    {
-                        if let Some(state) = window_state(hwnd) {
-                            let mut inner = state.inner.borrow_mut();
-                            inner.dragging_scrollbar = true;
-                            inner.scrollbar_grab_offset_dip = dip_y - thumb.top;
-                            inner.pressed = ManagerHit::ScrollbarThumb;
-                            inner.hovered = ManagerHit::ScrollbarThumb;
-                        }
-                        // SAFETY: Captures drag until `WM_LBUTTONUP` / `WM_CAPTURECHANGED`.
-                        unsafe {
-                            let _ = SetCapture(hwnd);
-                        }
-                        invalidate(hwnd);
-                    }
-                    return LRESULT(0);
-                }
-                ManagerHit::ScrollbarTrack => {
-                    // SAFETY: Blur any focused search edit on scrollbar track click.
-                    unsafe {
-                        let _ = SetFocus(Some(hwnd));
-                    }
-                    if let Some((tab, track, thumb, max_scroll)) = active_scrollbar_metrics(hwnd) {
-                        let new_scroll = scrollbar_scroll_from_thumb_top(
-                            dip_y - thumb.height() * 0.5,
-                            track,
-                            thumb.height(),
-                            max_scroll,
-                        );
-                        set_active_scroll(hwnd, tab, new_scroll);
-                        invalidate(hwnd);
-                    }
-                    return LRESULT(0);
-                }
-                ManagerHit::SearchClear => {}
-                _ => {
-                    // SAFETY: Blur any focused child `EDIT` on non-edit clicks.
-                    unsafe {
-                        let _ = SetFocus(Some(hwnd));
-                    }
-                }
-            }
-
-            if let Some(state) = window_state(hwnd) {
-                let mut inner = state.inner.borrow_mut();
-                match &hit {
-                    ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => {
-                        inner.selected_note_id = Some(id.clone());
-                    }
-                    _ => {}
-                }
-                if hit != ManagerHit::None {
-                    inner.hovered = hit.clone();
-                    inner.pressed = hit;
-                }
-            }
-            if window_state(hwnd).is_some_and(|s| s.inner.borrow().pressed != ManagerHit::None) {
-                // SAFETY: Captures press so dragging off a control cancels cleanly on release.
-                unsafe {
-                    let _ = SetCapture(hwnd);
-                }
-            }
-            invalidate(hwnd);
-            LRESULT(0)
-        }
+        WM_LBUTTONDOWN => handle_lbutton_down(hwnd, lparam),
         WM_LBUTTONUP => {
             let (px_x, px_y) = lparam_point_signed(lparam);
             let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
@@ -1907,8 +1931,10 @@ unsafe extern "system" fn manager_wnd_proc(
                 }
                 invalidate(hwnd);
                 emit_event(hwnd, ManagerUiEvent::OpenNote(id));
+                LRESULT(0)
+            } else {
+                handle_lbutton_down(hwnd, lparam)
             }
-            LRESULT(0)
         }
         WM_RBUTTONUP => {
             let on_notes =

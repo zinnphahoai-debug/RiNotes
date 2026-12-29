@@ -60,6 +60,7 @@ const EM_SETEVENTMASK: u32 = 0x0445;
 const EM_SETTEXTMODE: u32 = 0x0459;
 const TM_PLAINTEXT: usize = 1;
 const ENM_CHANGE: isize = 0x0000_0001;
+const EN_SETFOCUS: u32 = 0x0100;
 
 const CMD_NEW_NOTE: usize = 1;
 const CMD_TOGGLE_ROLL_UP: usize = 2;
@@ -77,6 +78,7 @@ pub enum NoteUiEvent {
     /// is the compact rolled-up window height; callers (e.g.
     /// `rinotes_core::store::NoteCollection::update_rect`) must preserve the stored expanded height.
     RectChanged { id: NoteId, rect: NoteRect },
+    Activity { id: NoteId },
     FocusLost { id: NoteId },
     ToggleRollUp { id: NoteId },
     HideRequested { id: NoteId },
@@ -1289,34 +1291,44 @@ unsafe extern "system" fn note_wnd_proc(
         WM_COMMAND => {
             let notif = hiword(wparam.0);
             let ctrl = HWND(lparam.0 as *mut c_void);
-            let changed = window_state(hwnd).and_then(|state| {
+            let action = window_state(hwnd).and_then(|state| {
                 let inner = state.inner.borrow();
-                if ctrl == inner.editor_hwnd && notif == EN_CHANGE as u16 && !inner.suppress_change
-                {
-                    Some((inner.editor_hwnd, inner.visibility == Visibility::RolledUp))
+                if ctrl != inner.editor_hwnd {
+                    return None;
+                }
+                if notif == EN_CHANGE as u16 && !inner.suppress_change {
+                    Some((true, inner.editor_hwnd, inner.visibility == Visibility::RolledUp))
+                } else if notif == EN_SETFOCUS as u16 {
+                    Some((false, inner.editor_hwnd, false))
                 } else {
                     None
                 }
             });
-            if let Some((editor_hwnd, rolled_up)) = changed {
-                let content = read_editor_text(editor_hwnd);
-                let title = derive_title(&content, DEFAULT_TITLE_MAX_CHARS);
-                if let Some(state) = window_state(hwnd) {
-                    state.inner.borrow_mut().title = title;
-                }
-                if rolled_up {
-                    // SAFETY: `hwnd` is valid; repaint title text in rolled-up strip.
-                    unsafe {
-                        let _ = InvalidateRect(Some(hwnd), None, false);
+            if let Some((is_change, editor_hwnd, rolled_up)) = action {
+                if is_change {
+                    let content = read_editor_text(editor_hwnd);
+                    let title = derive_title(&content, DEFAULT_TITLE_MAX_CHARS);
+                    if let Some(state) = window_state(hwnd) {
+                        state.inner.borrow_mut().title = title;
                     }
+                    if rolled_up {
+                        // SAFETY: `hwnd` is valid; repaint title text in rolled-up strip.
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                    emit_event(hwnd, |id| NoteUiEvent::ContentChanged { id, content });
+                } else {
+                    emit_event(hwnd, |id| NoteUiEvent::Activity { id });
                 }
-                emit_event(hwnd, |id| NoteUiEvent::ContentChanged { id, content });
             }
             LRESULT(0)
         }
         WM_ACTIVATE => {
             if loword(wparam.0) == WA_INACTIVE as u16 {
                 emit_event(hwnd, |id| NoteUiEvent::FocusLost { id });
+            } else {
+                emit_event(hwnd, |id| NoteUiEvent::Activity { id });
             }
             // SAFETY: Delegate default activation handling to Win32.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
