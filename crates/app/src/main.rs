@@ -63,7 +63,6 @@ fn main() -> ExitCode {
     };
 
     let exit_code = controller.run_message_loop();
-    controller.flush_pending_saves();
 
     ExitCode::from((exit_code & 0xFF) as u8)
 }

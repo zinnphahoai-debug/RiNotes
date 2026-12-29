@@ -70,6 +70,7 @@ struct Dispatcher {
     state: RefCell<ControllerState>,
     queue: RefCell<VecDeque<AppEvent>>,
     draining: Cell<bool>,
+    quitting: Cell<bool>,
 }
 
 struct DrainGuard<'a>(&'a Cell<bool>);
@@ -156,6 +157,7 @@ impl AppController {
             }),
             queue: RefCell::new(VecDeque::new()),
             draining: Cell::new(false),
+            quitting: Cell::new(false),
         });
 
         let owner_hwnd = create_owner_window(&dispatcher, wakeup_msg)?;
@@ -229,19 +231,22 @@ impl AppController {
             }
         };
 
-        self.flush_pending_saves();
+        if !self.dispatcher.quitting.get() {
+            flush_pending_saves_inner(&self.dispatcher, false);
+        }
         exit_code
     }
 
     /// Synchronously persists `notes.json` if there are unsaved debounced changes.
     pub fn flush_pending_saves(&self) {
-        flush_pending_saves_inner(&self.dispatcher);
+        flush_pending_saves_inner(&self.dispatcher, false);
     }
 }
 
 impl Drop for AppController {
     fn drop(&mut self) {
-        self.flush_pending_saves();
+        // Best-effort silent flush only: never open a modal `MessageBoxW` inside `Drop`.
+        flush_pending_saves_inner(&self.dispatcher, true);
 
         let (owner_hwnd, tray, manager, note_windows) = {
             let mut state = self.dispatcher.state.borrow_mut();
@@ -335,6 +340,9 @@ fn make_manager_sink(dispatcher: &Rc<Dispatcher>) -> ManagerEventSink {
 }
 
 fn post_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
+    if dispatcher.quitting.get() {
+        return;
+    }
     dispatcher.queue.borrow_mut().push_back(event);
     if dispatcher.draining.get() {
         return;
@@ -344,6 +352,9 @@ fn post_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
     let _guard = DrainGuard(&dispatcher.draining);
 
     loop {
+        if dispatcher.quitting.get() {
+            break;
+        }
         let next = dispatcher.queue.borrow_mut().pop_front();
         let Some(event) = next else {
             break;
@@ -391,10 +402,10 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
             }
         }
         NoteUiEvent::FocusLost { id: _ } => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
         }
         NoteUiEvent::ToggleRollUp { id } => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let transition = {
                 let mut state = dispatcher.state.borrow_mut();
                 let Some(next) = state.collection.toggle_roll_up(&id) else {
@@ -424,7 +435,7 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
             }
         }
         NoteUiEvent::HideRequested { id } => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let hid = dispatcher.state.borrow_mut().collection.hide_note(&id);
             if hid {
                 // Keep the HWND alive and simply hide it so we never self-destroy while this
@@ -442,7 +453,7 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
             }
         }
         NoteUiEvent::NewNoteFrom { id } => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let anchor = {
                 let state = dispatcher.state.borrow();
                 state
@@ -466,7 +477,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             refresh_manager_list(dispatcher);
         }
         ManagerUiEvent::NewNote => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let anchor = {
                 let state = dispatcher.state.borrow();
                 last_visible_note_rect(&state)
@@ -474,7 +485,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             create_and_show_note(dispatcher, anchor);
         }
         ManagerUiEvent::OpenNote(id) => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let target = {
                 let mut state = dispatcher.state.borrow_mut();
                 if state.collection.show_note_from_manager(&id).is_none() {
@@ -497,7 +508,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             }
         }
         ManagerUiEvent::DeleteNote(id) => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let (deleted, removed_win) = {
                 let mut state = dispatcher.state.borrow_mut();
                 let deleted = state.collection.delete_note(&id);
@@ -512,7 +523,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             refresh_manager_list(dispatcher);
         }
         ManagerUiEvent::SaveSettings(new_settings) => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let validated = new_settings.validated();
             let save_err = {
                 let mut state = dispatcher.state.borrow_mut();
@@ -527,9 +538,8 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 }
             }
             if let Some(err) = save_err {
-                let owner_hwnd = dispatcher.state.borrow().owner_hwnd;
                 show_warning_box(
-                    owner_hwnd,
+                    warning_parent(dispatcher),
                     &format!("Không thể lưu cài đặt vào settings.json: {err}"),
                 );
             }
@@ -565,7 +575,7 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
 
     match cmd {
         TrayMenuCommand::NewNote => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let anchor = {
                 let state = dispatcher.state.borrow();
                 last_visible_note_rect(&state)
@@ -576,7 +586,7 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
             show_manager_and_refresh(dispatcher);
         }
         TrayMenuCommand::ShowAll => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let restored = {
                 let mut state = dispatcher.state.borrow_mut();
                 let ids = state.collection.show_all();
@@ -603,7 +613,7 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
             }
         }
         TrayMenuCommand::HideAll => {
-            flush_pending_saves_inner(dispatcher);
+            flush_pending_saves_inner(dispatcher, false);
             let hidden_ids = dispatcher.state.borrow_mut().collection.hide_all();
             if !hidden_ids.is_empty() {
                 {
@@ -621,7 +631,9 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
             }
         }
         TrayMenuCommand::Exit => {
-            flush_pending_saves_inner(dispatcher);
+            dispatcher.quitting.set(true);
+            dispatcher.queue.borrow_mut().clear();
+            flush_pending_saves_inner(dispatcher, false);
             // SAFETY: Requests clean exit from the UI thread's `GetMessageW` loop.
             unsafe {
                 PostQuitMessage(0);
@@ -674,9 +686,9 @@ fn handle_display_changed(dispatcher: &Rc<Dispatcher>) {
             if geometry_changed {
                 state.collection.update_rect(&id, clamped);
                 any_changed = true;
-            }
-            if vis != Visibility::Hidden {
-                updates.push((id, clamped));
+                if vis != Visibility::Hidden {
+                    updates.push((id, clamped));
+                }
             }
         }
         (any_changed, updates)
@@ -734,9 +746,8 @@ fn create_and_show_note(dispatcher: &Rc<Dispatcher>, anchor: Option<NoteRect>) {
                 .insert(note.id.clone(), win);
         }
         Err(err) => {
-            let owner_hwnd = dispatcher.state.borrow().owner_hwnd;
             show_warning_box(
-                owner_hwnd,
+                warning_parent(dispatcher),
                 &format!("Không thể tạo cửa sổ ghi chú mới: {err}"),
             );
         }
@@ -843,9 +854,8 @@ fn open_or_focus_note_window(
                 .insert(note.id.clone(), win);
         }
         Err(err) => {
-            let owner_hwnd = dispatcher.state.borrow().owner_hwnd;
             show_warning_box(
-                owner_hwnd,
+                warning_parent(dispatcher),
                 &format!("Không thể mở cửa sổ ghi chú: {err}"),
             );
         }
@@ -879,7 +889,7 @@ fn show_manager_and_refresh(dispatcher: &Rc<Dispatcher>) {
     }
 }
 
-fn flush_pending_saves_inner(dispatcher: &Rc<Dispatcher>) {
+fn flush_pending_saves_inner(dispatcher: &Rc<Dispatcher>, silent: bool) {
     let maybe_file = {
         let mut state = dispatcher.state.borrow_mut();
         if state.debouncer.flush_now() {
@@ -889,7 +899,7 @@ fn flush_pending_saves_inner(dispatcher: &Rc<Dispatcher>) {
         }
     };
     if let Some(file) = maybe_file {
-        persist_notes_file(dispatcher, &file);
+        persist_notes_file(dispatcher, &file, silent);
     }
 }
 
@@ -900,40 +910,43 @@ fn save_notes_now(dispatcher: &Rc<Dispatcher>) {
         let _ = state.debouncer.flush_now();
         state.collection.to_file()
     };
-    persist_notes_file(dispatcher, &file);
+    persist_notes_file(dispatcher, &file, false);
 }
 
-fn persist_notes_file(dispatcher: &Rc<Dispatcher>, file: &NotesFile) {
+fn persist_notes_file(dispatcher: &Rc<Dispatcher>, file: &NotesFile, silent: bool) {
     let err = dispatcher.state.borrow().store.save_notes(file).err();
-    if let Some(err) = err {
+    if let Some(err) = err
+        && !silent
+    {
         let mut state = dispatcher.state.borrow_mut();
         let now = monotonic_ms(&state);
         state.debouncer.mark_dirty(now);
         drop(state);
-        let owner_hwnd = dispatcher.state.borrow().owner_hwnd;
         show_warning_box(
-            owner_hwnd,
+            warning_parent(dispatcher),
             &format!("Không thể lưu dữ liệu vào notes.json: {err}"),
         );
     }
 }
 
 fn show_deferred_warnings(dispatcher: &Rc<Dispatcher>) {
-    let (owner_hwnd, warnings) = {
-        let mut state = dispatcher.state.borrow_mut();
-        (state.owner_hwnd, std::mem::take(&mut state.deferred_warnings))
-    };
+    let warnings = std::mem::take(&mut dispatcher.state.borrow_mut().deferred_warnings);
+    let parent = warning_parent(dispatcher);
     for warning in warnings {
-        show_warning_box(owner_hwnd, &warning);
+        show_warning_box(parent, &warning);
     }
 }
 
-fn show_warning_box(owner_hwnd: HWND, message: &str) {
-    let parent = if owner_hwnd.0.is_null() {
-        None
-    } else {
-        Some(owner_hwnd)
-    };
+fn warning_parent(dispatcher: &Rc<Dispatcher>) -> Option<HWND> {
+    let state = dispatcher.state.borrow();
+    state
+        .manager
+        .as_ref()
+        .filter(|m| m.is_visible())
+        .map(ManagerWindow::hwnd)
+}
+
+fn show_warning_box(parent: Option<HWND>, message: &str) {
     let wide = to_wide_null(message);
     // SAFETY: `wide` is a NUL-terminated UTF-16 string alive during `MessageBoxW`.
     unsafe {
@@ -1083,6 +1096,8 @@ unsafe extern "system" fn owner_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_APP_TRAY => {
+            // `TrayIcon` uses classic `NIM_ADD` without `NOTIFYICON_VERSION_4`, so right-click
+            // delivers `WM_RBUTTONUP` once and keyboard activation (Shift+F10) sends `WM_CONTEXTMENU`.
             let tray_msg = (lparam.0 as u32) & 0xFFFF;
             match tray_msg {
                 WM_LBUTTONUP => dispatch_from_owner(hwnd, AppEvent::TrayLeftClick),

@@ -27,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC,
     WM_DPICHANGED, WM_GETMINMAXINFO, WM_NCCREATE, WM_NCDESTROY, WM_SETFONT, WM_SETREDRAW, WM_SIZE,
-    WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW,
+    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
@@ -546,15 +546,6 @@ fn create_child_controls(
         WINDOW_EX_STYLE(0),
         ID_BTN_DELETE,
     )?;
-    let group_settings = create_control(
-        parent,
-        hinstance,
-        w!("BUTTON"),
-        w!("Cài đặt mặc định"),
-        WINDOW_STYLE(BS_GROUPBOX as u32),
-        WINDOW_EX_STYLE(0),
-        ID_GROUP_SETTINGS,
-    )?;
     let lbl_width = create_control(
         parent,
         hinstance,
@@ -617,6 +608,17 @@ fn create_child_controls(
         WINDOW_STYLE(0),
         WINDOW_EX_STYLE(0),
         ID_LBL_PHASE2,
+    )?;
+    // Create the groupbox after its interior controls (with `WS_CLIPSIBLINGS`) so it stays
+    // behind them in classic Win32 Z-order and never occludes painting or clicks.
+    let group_settings = create_control(
+        parent,
+        hinstance,
+        w!("BUTTON"),
+        w!("Cài đặt mặc định"),
+        WS_CLIPSIBLINGS | WINDOW_STYLE(BS_GROUPBOX as u32),
+        WINDOW_EX_STYLE(0),
+        ID_GROUP_SETTINGS,
     )?;
 
     Ok(ManagerControls {
