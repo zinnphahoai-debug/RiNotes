@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_RETURN,
@@ -62,6 +62,8 @@ const ID_SEARCH_EDIT: usize = 201;
 const ID_QUICK_EDIT: usize = 202;
 
 const WM_APP_QUICK_SUBMIT: u32 = WM_APP + 10;
+const WM_APP_FOCUS_SEARCH: u32 = WM_APP + 11;
+const WM_APP_FOCUS_QUICK: u32 = WM_APP + 12;
 const SAVED_BADGE_TIMER_ID: usize = 10;
 const SAVED_BADGE_DURATION_MS: u32 = 2000;
 
@@ -543,11 +545,11 @@ fn create_borderless_edit(
         )?
     };
 
-    // SAFETY: Subclassing `edit` stores its original `WNDPROC` in a heap struct owned via
-    // `GWLP_USERDATA`; `edit_subclass_proc` restores and frees it in `WM_NCDESTROY`.
+    // SAFETY: Populate `EditSubclassState` and store it in `GWLP_USERDATA` before replacing
+    // `GWLP_WNDPROC` so `edit_subclass_proc` never observes uninitialized user data.
+    // `edit_subclass_proc` restores the original `WNDPROC` and frees the state in `WM_NCDESTROY`.
     unsafe {
-        let original_raw =
-            SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_subclass_proc as *const () as usize as isize);
+        let original_raw = GetWindowLongPtrW(edit, GWLP_WNDPROC);
         let original_proc: WNDPROC = if original_raw == 0 {
             None
         } else {
@@ -562,6 +564,11 @@ fn create_borderless_edit(
             kind,
         });
         SetWindowLongPtrW(edit, GWLP_USERDATA, Box::into_raw(state) as isize);
+        SetWindowLongPtrW(
+            edit,
+            GWLP_WNDPROC,
+            edit_subclass_proc as *const () as usize as isize,
+        );
     }
 
     Ok(edit)
@@ -622,6 +629,20 @@ unsafe extern "system" fn edit_subclass_proc(
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
+            // SAFETY: `GetKeyState` takes a virtual key code integer.
+            let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+            if ctrl_down && (vk == b'F' as u16 || vk == b'N' as u16) {
+                let msg = if vk == b'F' as u16 {
+                    WM_APP_FOCUS_SEARCH
+                } else {
+                    WM_APP_FOCUS_QUICK
+                };
+                // SAFETY: `parent` is the owning `ManagerWindow` alive while child exists.
+                unsafe {
+                    let _ = PostMessageW(Some(parent), msg, WPARAM(0), LPARAM(0));
+                }
+                return LRESULT(0);
+            }
             if vk == VK_RETURN.0 {
                 if kind == EditKind::Quick {
                     // SAFETY: `parent` is the owning `ManagerWindow` alive while child exists.
@@ -648,8 +669,9 @@ unsafe extern "system" fn edit_subclass_proc(
             unsafe { CallWindowProcW(original_proc, hwnd, msg, wparam, lparam) }
         }
         WM_CHAR => {
-            // Swallow CR/LF so single-line `EDIT` never emits the system beep.
-            if wparam.0 == '\r' as usize || wparam.0 == '\n' as usize {
+            // Swallow Ctrl+F (0x06), LF (0x0A), CR (0x0D), Ctrl+N (0x0E), and Esc (0x1B)
+            // so single-line `EDIT` never emits a system beep or inserts control glyphs.
+            if matches!(wparam.0, 0x06 | 0x0A | 0x0D | 0x0E | 0x1B) {
                 return LRESULT(0);
             }
             // SAFETY: Forward all other characters to original `EDIT` window proc.
@@ -792,6 +814,11 @@ fn sync_child_edits(hwnd: HWND) {
 fn focus_edit(hwnd: HWND, kind: EditKind) {
     let edit_hwnd = window_state(hwnd).map(|state| {
         let mut inner = state.inner.borrow_mut();
+        if inner.tab != ManagerTab::Notes {
+            inner.tab = ManagerTab::Notes;
+            inner.hovered = ManagerHit::None;
+            inner.pressed = ManagerHit::None;
+        }
         match kind {
             EditKind::Search => {
                 inner.search_focused = true;
@@ -1002,7 +1029,11 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
         ManagerHit::SearchPill => focus_edit(hwnd, EditKind::Search),
         ManagerHit::QuickPill => focus_edit(hwnd, EditKind::Quick),
         ManagerHit::SearchClear => {
-            let search_hwnd = window_state(hwnd).map(|s| s.inner.borrow().search_edit);
+            let search_hwnd = window_state(hwnd).map(|state| {
+                let mut inner = state.inner.borrow_mut();
+                inner.hovered = ManagerHit::None;
+                inner.search_edit
+            });
             if let Some(search_edit) = search_hwnd {
                 // SAFETY: `search_edit` is a valid child `EDIT`; triggers `EN_CHANGE` cleanly.
                 unsafe {
@@ -1189,10 +1220,20 @@ fn handle_command(hwnd: HWND, wparam: WPARAM) {
 
     match (id, notif) {
         (ID_SEARCH_EDIT, EN_SETFOCUS) => {
-            if let Some(state) = window_state(hwnd) {
-                state.inner.borrow_mut().search_focused = true;
-            }
+            let search_hwnd = window_state(hwnd).map(|state| {
+                let mut inner = state.inner.borrow_mut();
+                inner.search_focused = true;
+                inner.search_edit
+            });
             sync_child_edits(hwnd);
+            if let Some(search_edit) = search_hwnd
+                && !search_edit.0.is_null()
+            {
+                // SAFETY: `search_edit` is a valid child `EDIT`; repaint background immediately.
+                unsafe {
+                    let _ = InvalidateRect(Some(search_edit), None, true);
+                }
+            }
             invalidate(hwnd);
         }
         (ID_SEARCH_EDIT, EN_KILLFOCUS) => {
@@ -1204,6 +1245,14 @@ fn handle_command(hwnd: HWND, wparam: WPARAM) {
                 inner.has_search_text = has_text;
             }
             sync_child_edits(hwnd);
+            if let Some(search_edit) = search_hwnd
+                && !search_edit.0.is_null()
+            {
+                // SAFETY: `search_edit` is a valid child `EDIT`; repaint background immediately.
+                unsafe {
+                    let _ = InvalidateRect(Some(search_edit), None, true);
+                }
+            }
             invalidate(hwnd);
         }
         (ID_SEARCH_EDIT, EN_CHANGE) => {
@@ -1360,10 +1409,27 @@ unsafe extern "system" fn manager_wnd_proc(
             let mmi_ptr = lparam.0 as *mut MINMAXINFO;
             if !mmi_ptr.is_null() {
                 let dpi = window_state(hwnd).map_or_else(system_dpi, |s| s.inner.borrow().dpi);
+                let mut min_rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: scale_dip(MIN_WIDTH_DIP, dpi),
+                    bottom: scale_dip(MIN_HEIGHT_DIP, dpi),
+                };
+                // SAFETY: `min_rect` is valid writable stack storage; falls back to client size
+                // if `AdjustWindowRectExForDpi` fails.
+                let _ = unsafe {
+                    AdjustWindowRectExForDpi(
+                        &mut min_rect,
+                        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                        false,
+                        WS_EX_APPWINDOW,
+                        dpi,
+                    )
+                };
                 // SAFETY: Win32 provides a writable `MINMAXINFO` pointer for this message.
                 let mmi = unsafe { &mut *mmi_ptr };
-                mmi.ptMinTrackSize.x = scale_dip(MIN_WIDTH_DIP, dpi);
-                mmi.ptMinTrackSize.y = scale_dip(MIN_HEIGHT_DIP, dpi);
+                mmi.ptMinTrackSize.x = min_rect.right - min_rect.left;
+                mmi.ptMinTrackSize.y = min_rect.bottom - min_rect.top;
             }
             LRESULT(0)
         }
@@ -1433,12 +1499,18 @@ unsafe extern "system" fn manager_wnd_proc(
             submit_quick_note(hwnd, false);
             LRESULT(0)
         }
+        WM_APP_FOCUS_SEARCH => {
+            focus_edit(hwnd, EditKind::Search);
+            LRESULT(0)
+        }
+        WM_APP_FOCUS_QUICK => {
+            focus_edit(hwnd, EditKind::Quick);
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             // SAFETY: `GetKeyState` takes a virtual key code integer.
-            let ctrl_down = (unsafe { GetKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000) != 0;
-            let on_notes =
-                window_state(hwnd).is_some_and(|s| s.inner.borrow().tab == ManagerTab::Notes);
-            if ctrl_down && on_notes {
+            let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+            if ctrl_down {
                 let vk = wparam.0 as u16;
                 if vk == b'F' as u16 {
                     focus_edit(hwnd, EditKind::Search);
@@ -1470,7 +1542,9 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            if loword(lparam.0 as usize) == HTCLIENT as u16 {
+            // Only override cursor for the parent client area so child `EDIT` controls keep
+            // their native `IDC_IBEAM` cursor.
+            if wparam.0 == hwnd.0 as usize && loword(lparam.0 as usize) == HTCLIENT as u16 {
                 let hit = window_state(hwnd)
                     .map_or(ManagerHit::None, |s| s.inner.borrow().hovered.clone());
                 let cursor_id = match hit {
@@ -1614,6 +1688,10 @@ unsafe extern "system" fn manager_wnd_proc(
                     let hit = hit_test_notes(&layout, dip_x, dip_y);
                     match hit {
                         ManagerHit::ScrollbarThumb => {
+                            // SAFETY: Blur any focused child `EDIT` so empty pills show placeholder.
+                            unsafe {
+                                let _ = SetFocus(Some(hwnd));
+                            }
                             if let Some(thumb) = layout.scrollbar_thumb {
                                 if let Some(state) = window_state(hwnd) {
                                     let mut inner = state.inner.borrow_mut();
@@ -1631,6 +1709,10 @@ unsafe extern "system" fn manager_wnd_proc(
                             return LRESULT(0);
                         }
                         ManagerHit::ScrollbarTrack => {
+                            // SAFETY: Blur any focused child `EDIT` so empty pills show placeholder.
+                            unsafe {
+                                let _ = SetFocus(Some(hwnd));
+                            }
                             if let (Some(track), Some(thumb)) =
                                 (layout.scrollbar_track, layout.scrollbar_thumb)
                             {
@@ -1655,7 +1737,14 @@ unsafe extern "system" fn manager_wnd_proc(
                             focus_edit(hwnd, EditKind::Quick);
                             return LRESULT(0);
                         }
-                        _ => hit,
+                        ManagerHit::SearchClear => hit,
+                        _ => {
+                            // SAFETY: Blur any focused child `EDIT` on non-edit clicks.
+                            unsafe {
+                                let _ = SetFocus(Some(hwnd));
+                            }
+                            hit
+                        }
                     }
                 }
                 ManagerTab::Settings => compute_current_settings_layout(hwnd)
