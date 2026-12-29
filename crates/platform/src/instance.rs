@@ -39,7 +39,7 @@ impl SingleInstanceGuard {
         // SAFETY: `wide` is a valid NUL-terminated UTF-16 buffer alive during `CreateMutexW`.
         // The returned handle (if `Ok`) is immediately wrapped in `OwnedHandle`.
         let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }
-            .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+            .map_err(crate::win32_io_error)?;
         // SAFETY: `GetLastError` reads the calling thread's last-error code set by `CreateMutexW`.
         let last_err = unsafe { GetLastError() };
         let owned = OwnedHandle::new(handle);

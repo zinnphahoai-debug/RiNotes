@@ -114,7 +114,7 @@ fn local_app_data_dir() -> io::Result<PathBuf> {
     // SAFETY: `FOLDERID_LocalAppData` is a valid static KNOWNFOLDERID reference, and the
     // returned COM-allocated PWSTR is immediately owned by `CoTaskMemGuard`.
     let raw_ptr = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
-        .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+        .map_err(crate::win32_io_error)?;
     let guard = CoTaskMemGuard(raw_ptr);
 
     if guard.0.0.is_null() {
@@ -187,10 +187,15 @@ fn atomic_save_json<T: Serialize>(dir: &Path, dst: &Path, value: &T) -> io::Resu
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let tmp = tmp_path_for(dst);
 
-    {
+    let write_result = (|| -> io::Result<()> {
         let mut file = File::create(&tmp)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
 
     let tmp_wide = path_to_wide_null(&tmp);
@@ -208,7 +213,7 @@ fn atomic_save_json<T: Serialize>(dir: &Path, dst: &Path, value: &T) -> io::Resu
 
     if let Err(err) = result {
         let _ = fs::remove_file(&tmp);
-        return Err(io::Error::from_raw_os_error(err.code().0));
+        return Err(crate::win32_io_error(err));
     }
 
     Ok(())
@@ -248,8 +253,10 @@ fn move_corrupt_to_unique_backup(src: &Path) -> io::Result<PathBuf> {
         match result {
             Ok(()) => return Ok(candidate),
             Err(err) => {
-                let win32_code = (err.code().0 as u32) & 0xFFFF;
-                if win32_code == ERROR_ALREADY_EXISTS.0 || win32_code == ERROR_FILE_EXISTS.0 {
+                if matches!(
+                    crate::extract_win32_error(&err),
+                    Some(code) if code == ERROR_ALREADY_EXISTS.0 || code == ERROR_FILE_EXISTS.0
+                ) {
                     suffix = suffix.checked_add(1).ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::AlreadyExists,
@@ -258,7 +265,7 @@ fn move_corrupt_to_unique_backup(src: &Path) -> io::Result<PathBuf> {
                     })?;
                     continue;
                 }
-                return Err(io::Error::from_raw_os_error(err.code().0));
+                return Err(crate::win32_io_error(err));
             }
         }
     }
