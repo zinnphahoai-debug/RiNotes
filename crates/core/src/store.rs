@@ -1,0 +1,390 @@
+use crate::model::{Note, NoteKind, NoteRect, NotesFile, SCHEMA_VERSION, Visibility};
+use crate::settings::AppSettings;
+
+pub const DEFAULT_TITLE: &str = "Untitled Note";
+pub const DEFAULT_TITLE_MAX_CHARS: usize = 32;
+
+/// Derives a single-line display title from note content, truncating strictly by Unicode scalar values.
+pub fn derive_title(content: &str, max_chars: usize) -> String {
+    let Some(first_line) = content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+    else {
+        return DEFAULT_TITLE.to_string();
+    };
+
+    if max_chars == 0 {
+        return String::new();
+    }
+
+    let mut chars = first_line.chars();
+    let mut title: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        title.push('…');
+    }
+    title
+}
+
+/// Pure in-memory collection of sticky notes with CRUD, search, and visibility transitions.
+#[derive(Debug, Clone, Default)]
+pub struct NoteCollection {
+    notes: Vec<Note>,
+}
+
+impl NoteCollection {
+    pub fn from_file(file: NotesFile) -> Self {
+        Self { notes: file.notes }
+    }
+
+    pub fn to_file(&self) -> NotesFile {
+        NotesFile {
+            schema_version: SCHEMA_VERSION,
+            notes: self.notes.clone(),
+        }
+    }
+
+    pub fn create_note(
+        &mut self,
+        id: String,
+        rect: NoteRect,
+        now: i64,
+        settings: &AppSettings,
+    ) -> &Note {
+        self.notes.push(Note {
+            id,
+            content: String::new(),
+            created_at: now,
+            updated_at: now,
+            rect,
+            visibility: Visibility::Expanded,
+            was_rolled_up: false,
+            always_on_top: settings.default_always_on_top,
+            style: settings.default_style.clone(),
+            kind: NoteKind::PlainText,
+            checklist: Vec::new(),
+        });
+        self.notes.last().expect("note was just pushed")
+    }
+
+    pub fn update_content(&mut self, id: &str, content: String, now: i64) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        if note.content == content {
+            return false;
+        }
+        note.content = content;
+        note.updated_at = now;
+        true
+    }
+
+    /// Updates note geometry. While a note is `RolledUp`, only `x`, `y`, and `width` are updated
+    /// so the stored expanded `height` is preserved.
+    pub fn update_rect(&mut self, id: &str, rect: NoteRect) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        note.rect.x = rect.x;
+        note.rect.y = rect.y;
+        note.rect.width = rect.width;
+        if note.visibility != Visibility::RolledUp {
+            note.rect.height = rect.height;
+        }
+        true
+    }
+
+    pub fn toggle_roll_up(&mut self, id: &str) -> Option<Visibility> {
+        let note = self.notes.iter_mut().find(|n| n.id == id)?;
+        match note.visibility {
+            Visibility::Expanded => {
+                note.visibility = Visibility::RolledUp;
+                note.was_rolled_up = true;
+                Some(Visibility::RolledUp)
+            }
+            Visibility::RolledUp => {
+                note.visibility = Visibility::Expanded;
+                note.was_rolled_up = false;
+                Some(Visibility::Expanded)
+            }
+            Visibility::Hidden => None,
+        }
+    }
+
+    pub fn hide_note(&mut self, id: &str) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        if note.visibility == Visibility::Hidden {
+            return false;
+        }
+        note.was_rolled_up = note.visibility == Visibility::RolledUp;
+        note.visibility = Visibility::Hidden;
+        true
+    }
+
+    pub fn show_note_from_manager(&mut self, id: &str) -> Option<Visibility> {
+        let note = self.notes.iter_mut().find(|n| n.id == id)?;
+        note.visibility = Visibility::Expanded;
+        note.was_rolled_up = false;
+        Some(Visibility::Expanded)
+    }
+
+    pub fn hide_all(&mut self) -> Vec<String> {
+        let mut transitioned = Vec::new();
+        for note in &mut self.notes {
+            if note.visibility != Visibility::Hidden {
+                note.was_rolled_up = note.visibility == Visibility::RolledUp;
+                note.visibility = Visibility::Hidden;
+                transitioned.push(note.id.clone());
+            }
+        }
+        transitioned
+    }
+
+    pub fn show_all(&mut self) -> Vec<String> {
+        let mut transitioned = Vec::new();
+        for note in &mut self.notes {
+            if note.visibility == Visibility::Hidden {
+                note.visibility = if note.was_rolled_up {
+                    Visibility::RolledUp
+                } else {
+                    Visibility::Expanded
+                };
+                transitioned.push(note.id.clone());
+            }
+        }
+        transitioned
+    }
+
+    pub fn delete_note(&mut self, id: &str) -> bool {
+        let Some(idx) = self.notes.iter().position(|n| n.id == id) else {
+            return false;
+        };
+        self.notes.remove(idx);
+        true
+    }
+
+    pub fn search(&self, query: &str) -> Vec<&Note> {
+        let normalized = query.trim().to_lowercase();
+        if normalized.is_empty() {
+            return self.notes.iter().collect();
+        }
+        self.notes
+            .iter()
+            .filter(|note| {
+                derive_title(&note.content, usize::MAX)
+                    .to_lowercase()
+                    .contains(&normalized)
+                    || note.content.to_lowercase().contains(&normalized)
+            })
+            .collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Note> {
+        self.notes.iter().find(|n| n.id == id)
+    }
+
+    pub fn all(&self) -> &[Note] {
+        &self.notes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{NoteKind, SCHEMA_VERSION, Visibility};
+
+    fn sample_rect(x: i32, y: i32, width: i32, height: i32) -> NoteRect {
+        NoteRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn derive_title_handles_vietnamese_utf8_truncation_and_blank_notes() {
+        assert_eq!(derive_title("", 15), DEFAULT_TITLE);
+        assert_eq!(derive_title("   \n\t  ", 15), DEFAULT_TITLE);
+
+        let content = "\n\n  Ghi chú tiếng Việt rất dài có nhiều dấu ăâđêôơư  \nDòng 2";
+        let truncated = derive_title(content, 15);
+        assert_eq!(truncated, "Ghi chú tiếng V…");
+        assert_eq!(truncated.chars().count(), 16);
+
+        let exact = "Đọc sách tối na";
+        assert_eq!(exact.chars().count(), 15);
+        assert_eq!(derive_title(exact, 15), exact);
+
+        assert_eq!(derive_title("Xin chào", 0), "");
+    }
+
+    #[test]
+    fn hide_all_then_show_all_preserves_rolled_up_state_and_expanded_height() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+
+        store.create_note("A".into(), sample_rect(10, 10, 280, 260), 100, &settings);
+        store.create_note("B".into(), sample_rect(40, 40, 300, 320), 100, &settings);
+        store.create_note("C".into(), sample_rect(70, 70, 280, 200), 100, &settings);
+
+        assert_eq!(store.toggle_roll_up("B"), Some(Visibility::RolledUp));
+        assert!(store.hide_note("C"));
+
+        let hidden_ids = store.hide_all();
+        assert_eq!(hidden_ids, vec!["A".to_string(), "B".to_string()]);
+        assert_eq!(store.get("A").unwrap().visibility, Visibility::Hidden);
+        assert_eq!(store.get("B").unwrap().visibility, Visibility::Hidden);
+        assert_eq!(store.get("C").unwrap().visibility, Visibility::Hidden);
+        assert!(store.get("B").unwrap().was_rolled_up);
+        assert_eq!(store.get("B").unwrap().rect.height, 320);
+
+        let shown_ids = store.show_all();
+        assert_eq!(
+            shown_ids,
+            vec!["A".to_string(), "B".to_string(), "C".to_string()]
+        );
+        assert_eq!(store.get("A").unwrap().visibility, Visibility::Expanded);
+        assert_eq!(store.get("B").unwrap().visibility, Visibility::RolledUp);
+        assert_eq!(store.get("B").unwrap().rect.height, 320);
+        assert_eq!(store.get("C").unwrap().visibility, Visibility::Expanded);
+    }
+
+    #[test]
+    fn update_rect_while_rolled_up_preserves_expanded_height() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+
+        store.create_note("note-1".into(), sample_rect(10, 20, 280, 340), 100, &settings);
+        assert_eq!(store.toggle_roll_up("note-1"), Some(Visibility::RolledUp));
+
+        assert!(store.update_rect("note-1", sample_rect(100, 120, 360, 46)));
+        let note = store.get("note-1").unwrap();
+        assert_eq!(note.rect, sample_rect(100, 120, 360, 340));
+
+        assert_eq!(store.toggle_roll_up("note-1"), Some(Visibility::Expanded));
+        assert!(store.update_rect("note-1", sample_rect(100, 120, 360, 290)));
+        assert_eq!(store.get("note-1").unwrap().rect, sample_rect(100, 120, 360, 290));
+
+        assert!(!store.update_rect("missing", sample_rect(0, 0, 200, 200)));
+    }
+
+    #[test]
+    fn show_note_from_manager_expands_rolled_up_and_hidden_notes() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+
+        store.create_note("rolled".into(), sample_rect(0, 0, 280, 260), 10, &settings);
+        store.create_note("hidden".into(), sample_rect(0, 0, 280, 260), 10, &settings);
+
+        assert_eq!(store.toggle_roll_up("rolled"), Some(Visibility::RolledUp));
+        assert!(store.hide_note("hidden"));
+
+        assert_eq!(
+            store.show_note_from_manager("rolled"),
+            Some(Visibility::Expanded)
+        );
+        let rolled = store.get("rolled").unwrap();
+        assert_eq!(rolled.visibility, Visibility::Expanded);
+        assert!(!rolled.was_rolled_up);
+
+        assert_eq!(
+            store.show_note_from_manager("hidden"),
+            Some(Visibility::Expanded)
+        );
+        let hidden = store.get("hidden").unwrap();
+        assert_eq!(hidden.visibility, Visibility::Expanded);
+        assert!(!hidden.was_rolled_up);
+
+        assert_eq!(store.show_note_from_manager("missing"), None);
+    }
+
+    #[test]
+    fn toggle_roll_up_ignores_hidden_note() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+
+        store.create_note("n1".into(), sample_rect(0, 0, 280, 260), 10, &settings);
+        assert!(store.hide_note("n1"));
+        assert!(!store.hide_note("n1"));
+
+        assert_eq!(store.toggle_roll_up("n1"), None);
+        assert_eq!(store.get("n1").unwrap().visibility, Visibility::Hidden);
+        assert_eq!(store.toggle_roll_up("missing"), None);
+    }
+
+    #[test]
+    fn search_matches_vietnamese_case_insensitively() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+
+        store.create_note("1".into(), sample_rect(0, 0, 280, 260), 1, &settings);
+        store.create_note("2".into(), sample_rect(0, 0, 280, 260), 1, &settings);
+        store.create_note("3".into(), sample_rect(0, 0, 280, 260), 1, &settings);
+
+        store.update_content("1", "Gọi điện cho Minh\nSáng mai lúc 9h".into(), 2);
+        store.update_content("2", "Mua cà phê sữa đá".into(), 2);
+        store.update_content("3", "   \n  ".into(), 2);
+
+        let all = store.search("   ");
+        assert_eq!(all.len(), 3);
+
+        let matched = store.search("ĐIỆN");
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].id, "1");
+
+        let body_match = store.search("SÁNG MAI");
+        assert_eq!(body_match.len(), 1);
+        assert_eq!(body_match[0].id, "1");
+
+        let untitled = store.search("untitled");
+        assert_eq!(untitled.len(), 1);
+        assert_eq!(untitled[0].id, "3");
+    }
+
+    #[test]
+    fn create_update_delete_note_lifecycle() {
+        let settings = AppSettings {
+            default_always_on_top: false,
+            default_style: crate::model::NoteStyle {
+                theme: "mint_green".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut store = NoteCollection::default();
+        let created = store.create_note("id-1".into(), sample_rect(12, 34, 280, 260), 1000, &settings);
+        assert_eq!(created.id, "id-1");
+        assert_eq!(created.created_at, 1000);
+        assert_eq!(created.updated_at, 1000);
+        assert_eq!(created.visibility, Visibility::Expanded);
+        assert!(!created.was_rolled_up);
+        assert!(!created.always_on_top);
+        assert_eq!(created.style.theme, "mint_green");
+        assert_eq!(created.kind, NoteKind::PlainText);
+        assert!(created.content.is_empty());
+        assert!(created.checklist.is_empty());
+
+        assert!(store.update_content("id-1", "First draft".into(), 1050));
+        assert_eq!(store.get("id-1").unwrap().updated_at, 1050);
+
+        assert!(!store.update_content("id-1", "First draft".into(), 1100));
+        assert_eq!(store.get("id-1").unwrap().updated_at, 1050);
+
+        assert!(!store.update_content("missing", "x".into(), 1200));
+
+        let file = store.to_file();
+        assert_eq!(file.schema_version, SCHEMA_VERSION);
+        assert_eq!(file.notes.len(), 1);
+        let restored = NoteCollection::from_file(file);
+        assert_eq!(restored.all().len(), 1);
+        assert_eq!(restored.get("id-1").unwrap().content, "First draft");
+
+        assert!(store.delete_note("id-1"));
+        assert!(!store.delete_note("id-1"));
+        assert!(store.all().is_empty());
+    }
+}
