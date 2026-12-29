@@ -3,6 +3,7 @@ use std::io;
 pub mod instance;
 pub mod monitors;
 pub mod raii;
+pub mod startup;
 pub mod storage;
 pub mod tray;
 

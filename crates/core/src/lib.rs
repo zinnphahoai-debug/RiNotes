@@ -1,3 +1,4 @@
+pub mod autohide;
 pub mod debounce;
 pub mod geometry;
 pub mod model;

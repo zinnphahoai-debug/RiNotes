@@ -4,18 +4,23 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, GetCursorPos, ICONINFO, MF_SEPARATOR,
-    MF_STRING, PostMessageW, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, GetCursorPos, GetSystemMetrics, HICON,
+    ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_SEPARATOR, MF_STRING, PostMessageW,
+    SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, WM_NULL,
 };
 use windows::core::PCWSTR;
 
 use crate::raii::{OwnedHBitmap, OwnedHIcon, OwnedHMenu};
 use crate::to_wide_null;
+
+/// Win32 resource ID for the embedded RiNotes application icon (`RT_GROUP_ICON`).
+pub const APP_ICON_RESOURCE_ID: u16 = 1;
 
 const TRAY_ICON_UID: u32 = 1;
 const ICON_SIZE: i32 = 32;
@@ -52,7 +57,9 @@ impl TrayIcon {
         callback_msg: u32,
         tooltip: &str,
     ) -> windows::core::Result<Self> {
-        let icon = create_sticky_note_icon()?;
+        // SAFETY: `GetSystemMetrics` takes an integer metric constant and reads system state only.
+        let small_icon_px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        let icon = load_app_icon(small_icon_px)?;
 
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -181,6 +188,33 @@ fn write_truncated_utf16(dst: &mut [u16], text: &str) {
 
 const fn bgra(r: u8, g: u8, b: u8, a: u8) -> u32 {
     ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+/// Loads the embedded application icon resource at `size_px`, falling back to the
+/// procedurally painted sticky-note icon when the resource is absent (e.g. unit test binaries).
+pub fn load_app_icon(size_px: i32) -> windows::core::Result<OwnedHIcon> {
+    let size = size_px.max(16);
+    // SAFETY: Passing `None` queries the current process executable module handle.
+    let hmodule = unsafe { GetModuleHandleW(None)? };
+    // SAFETY: `APP_ICON_RESOURCE_ID` is passed as an integer resource identifier (`MAKEINTRESOURCEW`)
+    // matching `RT_GROUP_ICON` ID 1. Omitting `LR_SHARED` returns a dedicated handle owned by `OwnedHIcon`.
+    let loaded = unsafe {
+        LoadImageW(
+            Some(hmodule.into()),
+            PCWSTR(APP_ICON_RESOURCE_ID as usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
+    };
+    if let Ok(handle) = loaded
+        && !handle.is_invalid()
+        && !handle.0.is_null()
+    {
+        return Ok(OwnedHIcon::new(HICON(handle.0)));
+    }
+    create_sticky_note_icon()
 }
 
 fn create_sticky_note_icon() -> windows::core::Result<OwnedHIcon> {

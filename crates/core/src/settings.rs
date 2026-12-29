@@ -9,6 +9,10 @@ pub const MAX_NOTE_HEIGHT: i32 = 1000;
 pub const DEFAULT_NOTE_WIDTH: i32 = 280;
 pub const DEFAULT_NOTE_HEIGHT: i32 = 260;
 pub const MIN_OPACITY: u8 = 60;
+pub const MIN_AUTO_HIDE_MINUTES: u32 = 1;
+pub const MAX_AUTO_HIDE_MINUTES: u32 = 1440;
+pub const DEFAULT_AUTO_HIDE_MINUTES: u32 = 15;
+pub const AUTO_HIDE_PRESETS: [u32; 4] = [5, 15, 30, 60];
 
 const fn default_width() -> i32 {
     DEFAULT_NOTE_WIDTH
@@ -16,6 +20,10 @@ const fn default_width() -> i32 {
 
 const fn default_height() -> i32 {
     DEFAULT_NOTE_HEIGHT
+}
+
+const fn default_auto_hide_minutes() -> u32 {
+    DEFAULT_AUTO_HIDE_MINUTES
 }
 
 /// Application-wide default preferences persisted to `settings.json`.
@@ -31,6 +39,12 @@ pub struct AppSettings {
     pub default_always_on_top: bool,
     #[serde(default)]
     pub default_style: NoteStyle,
+    #[serde(default = "default_true")]
+    pub launch_on_startup: bool,
+    #[serde(default)]
+    pub auto_hide_enabled: bool,
+    #[serde(default = "default_auto_hide_minutes")]
+    pub auto_hide_minutes: u32,
 }
 
 impl Default for AppSettings {
@@ -41,17 +55,23 @@ impl Default for AppSettings {
             default_height: DEFAULT_NOTE_HEIGHT,
             default_always_on_top: true,
             default_style: NoteStyle::default(),
+            launch_on_startup: true,
+            auto_hide_enabled: false,
+            auto_hide_minutes: DEFAULT_AUTO_HIDE_MINUTES,
         }
     }
 }
 
 impl AppSettings {
-    /// Normalizes schema version, clamps dimensions and opacity, and restores blank style fields.
+    /// Normalizes schema version, clamps dimensions, opacity, and auto-hide timeout, and restores blank style fields.
     pub fn validated(mut self) -> AppSettings {
         self.schema_version = SCHEMA_VERSION;
         self.default_width = self.default_width.clamp(MIN_NOTE_WIDTH, MAX_NOTE_WIDTH);
         self.default_height = self.default_height.clamp(MIN_NOTE_HEIGHT, MAX_NOTE_HEIGHT);
         self.default_style.opacity = self.default_style.opacity.clamp(MIN_OPACITY, u8::MAX);
+        self.auto_hide_minutes = self
+            .auto_hide_minutes
+            .clamp(MIN_AUTO_HIDE_MINUTES, MAX_AUTO_HIDE_MINUTES);
 
         let defaults = NoteStyle::default();
         for (field, fallback) in [
@@ -104,5 +124,22 @@ mod tests {
         assert_eq!(validated.default_style.shape, "classic_pin");
         assert_eq!(validated.default_style.pin_style, "push_pin");
         assert_eq!(validated.default_style.theme, "pastel_yellow");
+    }
+
+    #[test]
+    fn settings_defaults_missing_v2_fields_and_clamps_auto_hide_minutes() {
+        let legacy: AppSettings =
+            serde_json::from_str(r#"{ "schema_version": 1 }"#).expect("parse legacy settings");
+        assert!(legacy.launch_on_startup);
+        assert!(!legacy.auto_hide_enabled);
+        assert_eq!(legacy.auto_hide_minutes, DEFAULT_AUTO_HIDE_MINUTES);
+
+        let too_low: AppSettings = serde_json::from_str(r#"{ "auto_hide_minutes": 0 }"#)
+            .expect("parse zero auto_hide_minutes");
+        assert_eq!(too_low.validated().auto_hide_minutes, MIN_AUTO_HIDE_MINUTES);
+
+        let too_high: AppSettings = serde_json::from_str(r#"{ "auto_hide_minutes": 9999 }"#)
+            .expect("parse huge auto_hide_minutes");
+        assert_eq!(too_high.validated().auto_hide_minutes, MAX_AUTO_HIDE_MINUTES);
     }
 }

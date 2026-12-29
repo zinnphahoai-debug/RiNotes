@@ -393,6 +393,7 @@ mod tests {
                 theme: "mint".to_string(),
                 opacity: 5,
             },
+            ..AppSettings::default()
         };
         store.save_settings(&unvalidated).expect("save_settings");
         assert!(!tmp.path().join("settings.json.tmp").exists());
@@ -411,6 +412,7 @@ mod tests {
                     theme: "mint".to_string(),
                     opacity: MIN_OPACITY,
                 },
+                ..AppSettings::default()
             })
         );
     }
