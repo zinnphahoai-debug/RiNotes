@@ -20,6 +20,110 @@ pub const COLOR_PIN_HIGHLIGHT: COLORREF = COLORREF(0x008AE0FF); // #FFE08A
 pub const COLOR_TEXT: COLORREF = COLORREF(0x002B2B2B); // #2B2B2B
 pub const COLOR_HOVER_BG: COLORREF = COLORREF(0x00B8E8F5); // #F5E8B8
 
+pub const THEME_IDS: [&str; 5] = [
+    "pastel_yellow",
+    "pastel_blue",
+    "pastel_mint",
+    "pastel_pink",
+    "pastel_white",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaperPalette {
+    pub paper_rgb: (u8, u8, u8),
+    pub fold_rgb: (u8, u8, u8),
+    pub hover_rgb: (u8, u8, u8),
+    pub border_rgb: (u8, u8, u8),
+    pub pin_head_rgb: (u8, u8, u8),
+    pub pin_highlight_rgb: (u8, u8, u8),
+}
+
+impl PaperPalette {
+    pub const fn paper_colorref(&self) -> COLORREF {
+        rgb_colorref(self.paper_rgb.0, self.paper_rgb.1, self.paper_rgb.2)
+    }
+
+    pub const fn fold_colorref(&self) -> COLORREF {
+        rgb_colorref(self.fold_rgb.0, self.fold_rgb.1, self.fold_rgb.2)
+    }
+
+    pub const fn hover_colorref(&self) -> COLORREF {
+        rgb_colorref(self.hover_rgb.0, self.hover_rgb.1, self.hover_rgb.2)
+    }
+
+    pub const fn border_colorref(&self) -> COLORREF {
+        rgb_colorref(self.border_rgb.0, self.border_rgb.1, self.border_rgb.2)
+    }
+
+    pub const fn pin_head_colorref(&self) -> COLORREF {
+        rgb_colorref(
+            self.pin_head_rgb.0,
+            self.pin_head_rgb.1,
+            self.pin_head_rgb.2,
+        )
+    }
+
+    pub const fn pin_highlight_colorref(&self) -> COLORREF {
+        rgb_colorref(
+            self.pin_highlight_rgb.0,
+            self.pin_highlight_rgb.1,
+            self.pin_highlight_rgb.2,
+        )
+    }
+
+    pub fn from_theme(theme: &str) -> Self {
+        match theme {
+            "pastel_blue" => Self {
+                paper_rgb: (0xD2, 0xE3, 0xFC),
+                fold_rgb: (0xAE, 0xCB, 0xFA),
+                hover_rgb: (0xBD, 0xD7, 0xFA),
+                border_rgb: (0xB3, 0xCE, 0xF7),
+                pin_head_rgb: (0x5C, 0x9C, 0xE6),
+                pin_highlight_rgb: (0x99, 0xC2, 0xF5),
+            },
+            "pastel_mint" => Self {
+                paper_rgb: (0xCC, 0xF5, 0xE8),
+                fold_rgb: (0x9E, 0xE3, 0xCE),
+                hover_rgb: (0xB5, 0xEC, 0xD9),
+                border_rgb: (0xA6, 0xE3, 0xCF),
+                pin_head_rgb: (0x3B, 0xB2, 0x8A),
+                pin_highlight_rgb: (0x7A, 0xDB, 0xB9),
+            },
+            "pastel_pink" => Self {
+                paper_rgb: (0xFC, 0xE4, 0xEC),
+                fold_rgb: (0xF4, 0xB8, 0xCB),
+                hover_rgb: (0xF8, 0xD0, 0xDD),
+                border_rgb: (0xF2, 0xC0, 0xD0),
+                pin_head_rgb: (0xEC, 0x70, 0x9B),
+                pin_highlight_rgb: (0xF7, 0xA6, 0xC1),
+            },
+            "pastel_white" => Self {
+                paper_rgb: (0xFF, 0xFF, 0xFF),
+                fold_rgb: (0xE5, 0xE7, 0xEB),
+                hover_rgb: (0xF1, 0xF3, 0xF4),
+                border_rgb: (0xDF, 0xE1, 0xE5),
+                pin_head_rgb: (0xF2, 0xB8, 0x4B),
+                pin_highlight_rgb: (0xFF, 0xE0, 0x8A),
+            },
+            _ => Self {
+                paper_rgb: (0xFF, 0xF6, 0xCC),
+                fold_rgb: (0xE8, 0xD8, 0x9A),
+                hover_rgb: (0xF5, 0xE8, 0xB8),
+                border_rgb: (0xE5, 0xD8, 0x9B),
+                pin_head_rgb: (0xF2, 0xB8, 0x4B),
+                pin_highlight_rgb: (0xFF, 0xE0, 0x8A),
+            },
+        }
+    }
+}
+
+pub fn next_theme(current: &str) -> &'static str {
+    match THEME_IDS.iter().position(|t| *t == current) {
+        Some(pos) => THEME_IDS[(pos + 1) % THEME_IDS.len()],
+        None => THEME_IDS[0],
+    }
+}
+
 /// Scales a device-independent pixel value to physical pixels at `dpi` (rounded to nearest).
 pub const fn scale_dip(dip: i32, dpi: u32) -> i32 {
     ((dip as i64 * dpi as i64 + 48) / 96) as i32
@@ -350,6 +454,7 @@ pub fn paint_pinned_note(
     rolled_up: bool,
     show_hover_buttons: bool,
     hovered_zone: HitZone,
+    palette: &PaperPalette,
 ) {
     if layout.client_width <= 0 || layout.client_height <= 0 {
         return;
@@ -370,7 +475,7 @@ pub fn paint_pinned_note(
     }
 
     // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
-    let paper_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PAPER_YELLOW) });
+    let paper_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.paper_colorref()) });
     // SAFETY: See above.
     let outline_pen =
         OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, layout.border_thickness, COLOR_OUTLINE) });
@@ -398,7 +503,7 @@ pub fn paint_pinned_note(
 
     // Folded bottom-right paper corner (expanded state only).
     if !rolled_up && layout.fold_size > 0 {
-        paint_folded_corner(hdc, layout, &colorkey_brush, null_pen);
+        paint_folded_corner(hdc, layout, &colorkey_brush, null_pen, palette);
     }
 
     // Rolled-up compact single-line title.
@@ -408,11 +513,11 @@ pub fn paint_pinned_note(
 
     // Hover-only top-right minimal actions.
     if show_hover_buttons {
-        paint_hover_buttons(hdc, layout, rolled_up, hovered_zone, null_pen);
+        paint_hover_buttons(hdc, layout, rolled_up, hovered_zone, null_pen, palette);
     }
 
     // Protruding push-pin drawn last so it overlaps the top card border cleanly.
-    paint_push_pin(hdc, layout, null_pen);
+    paint_push_pin(hdc, layout, null_pen, palette);
 }
 
 fn paint_folded_corner(
@@ -420,6 +525,7 @@ fn paint_folded_corner(
     layout: &NoteLayoutMetrics,
     colorkey_brush: &OwnedHBrush,
     null_pen: HGDIOBJ,
+    palette: &PaperPalette,
 ) {
     let half = layout.border_thickness / 2;
     let r = layout.card_rect.right - half;
@@ -458,7 +564,7 @@ fn paint_folded_corner(
     }
 
     // SAFETY: Creating solid brush/pen for the folded triangle; owned by RAII guards.
-    let fold_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PAPER_FOLD) });
+    let fold_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.fold_colorref()) });
     // SAFETY: See above.
     let fold_pen =
         OwnedHPen(unsafe { CreatePen(PS_SOLID, layout.border_thickness, COLOR_OUTLINE) });
@@ -518,9 +624,10 @@ fn paint_hover_buttons(
     rolled_up: bool,
     hovered_zone: HitZone,
     null_pen: HGDIOBJ,
+    palette: &PaperPalette,
 ) {
     // SAFETY: Creating hover background brush and crisp glyph pen wrapped in RAII.
-    let hover_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_HOVER_BG) });
+    let hover_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.hover_colorref()) });
     let stroke = scale_dip(1, layout.dpi).max(1);
     // SAFETY: See above.
     let glyph_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stroke, COLOR_OUTLINE) });
@@ -579,7 +686,12 @@ fn paint_hover_buttons(
     }
 }
 
-fn paint_push_pin(hdc: HDC, layout: &NoteLayoutMetrics, null_pen: HGDIOBJ) {
+fn paint_push_pin(
+    hdc: HDC,
+    layout: &NoteLayoutMetrics,
+    null_pen: HGDIOBJ,
+    palette: &PaperPalette,
+) {
     let cx = (layout.pin_rect.left + layout.pin_rect.right) / 2;
     let head_r = scale_dip(6, layout.dpi).max(4);
     let head_top = layout.pin_rect.top;
@@ -593,9 +705,10 @@ fn paint_push_pin(hdc: HDC, layout: &NoteLayoutMetrics, null_pen: HGDIOBJ) {
     // SAFETY: See above.
     let stem_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stem_width, COLOR_OUTLINE) });
     // SAFETY: See above.
-    let pin_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PIN_HEAD) });
+    let pin_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_head_colorref()) });
     // SAFETY: See above.
-    let highlight_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_PIN_HIGHLIGHT) });
+    let highlight_brush =
+        OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_highlight_colorref()) });
     // SAFETY: See above.
     let pinhole_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_OUTLINE) });
 
@@ -837,5 +950,75 @@ mod tests {
             HitZone::ResizeTop
         );
         assert_eq!(hit_test_note(&layout, mid_x, b, false), HitZone::ResizeBottom);
+    }
+
+    #[test]
+    fn paper_palette_resolves_all_five_themes_and_falls_back_to_yellow() {
+        let yellow = PaperPalette::from_theme("pastel_yellow");
+        assert_eq!(yellow.paper_colorref(), rgb_colorref(0xFF, 0xF6, 0xCC));
+        assert_eq!(yellow.fold_colorref(), rgb_colorref(0xE8, 0xD8, 0x9A));
+        assert_eq!(yellow.hover_colorref(), rgb_colorref(0xF5, 0xE8, 0xB8));
+        assert_eq!(yellow.border_colorref(), rgb_colorref(0xE5, 0xD8, 0x9B));
+        assert_eq!(yellow.pin_head_colorref(), rgb_colorref(0xF2, 0xB8, 0x4B));
+        assert_eq!(
+            yellow.pin_highlight_colorref(),
+            rgb_colorref(0xFF, 0xE0, 0x8A)
+        );
+
+        let blue = PaperPalette::from_theme("pastel_blue");
+        assert_eq!(blue.paper_colorref(), rgb_colorref(0xD2, 0xE3, 0xFC));
+        assert_eq!(blue.fold_colorref(), rgb_colorref(0xAE, 0xCB, 0xFA));
+        assert_eq!(blue.hover_colorref(), rgb_colorref(0xBD, 0xD7, 0xFA));
+        assert_eq!(blue.border_colorref(), rgb_colorref(0xB3, 0xCE, 0xF7));
+        assert_eq!(blue.pin_head_colorref(), rgb_colorref(0x5C, 0x9C, 0xE6));
+        assert_eq!(
+            blue.pin_highlight_colorref(),
+            rgb_colorref(0x99, 0xC2, 0xF5)
+        );
+
+        let mint = PaperPalette::from_theme("pastel_mint");
+        assert_eq!(mint.paper_colorref(), rgb_colorref(0xCC, 0xF5, 0xE8));
+        assert_eq!(mint.fold_colorref(), rgb_colorref(0x9E, 0xE3, 0xCE));
+        assert_eq!(mint.hover_colorref(), rgb_colorref(0xB5, 0xEC, 0xD9));
+        assert_eq!(mint.border_colorref(), rgb_colorref(0xA6, 0xE3, 0xCF));
+        assert_eq!(mint.pin_head_colorref(), rgb_colorref(0x3B, 0xB2, 0x8A));
+        assert_eq!(
+            mint.pin_highlight_colorref(),
+            rgb_colorref(0x7A, 0xDB, 0xB9)
+        );
+
+        let pink = PaperPalette::from_theme("pastel_pink");
+        assert_eq!(pink.paper_colorref(), rgb_colorref(0xFC, 0xE4, 0xEC));
+        assert_eq!(pink.fold_colorref(), rgb_colorref(0xF4, 0xB8, 0xCB));
+        assert_eq!(pink.hover_colorref(), rgb_colorref(0xF8, 0xD0, 0xDD));
+        assert_eq!(pink.border_colorref(), rgb_colorref(0xF2, 0xC0, 0xD0));
+        assert_eq!(pink.pin_head_colorref(), rgb_colorref(0xEC, 0x70, 0x9B));
+        assert_eq!(
+            pink.pin_highlight_colorref(),
+            rgb_colorref(0xF7, 0xA6, 0xC1)
+        );
+
+        let white = PaperPalette::from_theme("pastel_white");
+        assert_eq!(white.paper_colorref(), rgb_colorref(0xFF, 0xFF, 0xFF));
+        assert_eq!(white.fold_colorref(), rgb_colorref(0xE5, 0xE7, 0xEB));
+        assert_eq!(white.hover_colorref(), rgb_colorref(0xF1, 0xF3, 0xF4));
+        assert_eq!(white.border_colorref(), rgb_colorref(0xDF, 0xE1, 0xE5));
+        assert_eq!(white.pin_head_colorref(), rgb_colorref(0xF2, 0xB8, 0x4B));
+        assert_eq!(
+            white.pin_highlight_colorref(),
+            rgb_colorref(0xFF, 0xE0, 0x8A)
+        );
+
+        assert_eq!(PaperPalette::from_theme("unknown_theme"), yellow);
+    }
+
+    #[test]
+    fn next_theme_cycles_through_all_five_themes() {
+        assert_eq!(next_theme("pastel_yellow"), "pastel_blue");
+        assert_eq!(next_theme("pastel_blue"), "pastel_mint");
+        assert_eq!(next_theme("pastel_mint"), "pastel_pink");
+        assert_eq!(next_theme("pastel_pink"), "pastel_white");
+        assert_eq!(next_theme("pastel_white"), "pastel_yellow");
+        assert_eq!(next_theme("unknown"), "pastel_yellow");
     }
 }

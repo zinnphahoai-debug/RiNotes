@@ -79,6 +79,18 @@ impl NoteCollection {
         true
     }
 
+    pub fn update_theme(&mut self, id: &str, theme: String, now: i64) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        if note.style.theme == theme {
+            return false;
+        }
+        note.style.theme = theme;
+        note.updated_at = now;
+        true
+    }
+
     /// Updates note geometry. While a note is `RolledUp`, only `x`, `y`, and `width` are updated
     /// so the stored expanded `height` is preserved.
     pub fn update_rect(&mut self, id: &str, rect: NoteRect) -> bool {
@@ -386,5 +398,22 @@ mod tests {
         assert!(store.delete_note("id-1"));
         assert!(!store.delete_note("id-1"));
         assert!(store.all().is_empty());
+    }
+
+    #[test]
+    fn update_theme_changes_theme_and_skips_unchanged_or_missing() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+        store.create_note("n1".into(), sample_rect(0, 0, 280, 260), 100, &settings);
+
+        assert!(store.update_theme("n1", "pastel_blue".into(), 200));
+        let note = store.get("n1").unwrap();
+        assert_eq!(note.style.theme, "pastel_blue");
+        assert_eq!(note.updated_at, 200);
+
+        assert!(!store.update_theme("n1", "pastel_blue".into(), 300));
+        assert_eq!(store.get("n1").unwrap().updated_at, 200);
+
+        assert!(!store.update_theme("missing", "pastel_pink".into(), 400));
     }
 }

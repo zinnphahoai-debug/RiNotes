@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::theme::{
-    COLOR_PAPER_YELLOW, COLORKEY_TRANSPARENT, HitZone, NoteLayoutMetrics, SelectedGdiObject,
+    COLORKEY_TRANSPARENT, HitZone, NoteLayoutMetrics, PaperPalette, SelectedGdiObject,
     compute_note_layout, create_ui_font, hit_test_note, is_hover_reveal_zone, paint_pinned_note,
     scale_dip,
 };
@@ -92,6 +92,7 @@ struct NoteInner {
     editor_font: OwnedHFont,
     dpi: u32,
     visibility: Visibility,
+    theme_name: String,
     layout: NoteLayoutMetrics,
     title: String,
     show_hover_buttons: bool,
@@ -183,6 +184,7 @@ impl NoteWindow {
                 editor_font: initial_font,
                 dpi: initial_dpi,
                 visibility: note.visibility,
+                theme_name: note.style.theme.clone(),
                 layout: initial_layout,
                 title: derive_title(&note.content, DEFAULT_TITLE_MAX_CHARS),
                 show_hover_buttons: false,
@@ -312,6 +314,7 @@ impl NoteWindow {
         });
 
         // Configure RichEdit in plain-text mode for native Vietnamese IME (UniKey/EVKey) stability.
+        let initial_palette = PaperPalette::from_theme(&note.style.theme);
         // SAFETY: `editor_hwnd` is a valid `RICHEDIT50W` window owned by `hwnd`.
         unsafe {
             let _ = SendMessageW(
@@ -324,7 +327,7 @@ impl NoteWindow {
                 editor_hwnd,
                 EM_SETBKGNDCOLOR,
                 Some(WPARAM(0)),
-                Some(LPARAM(COLOR_PAPER_YELLOW.0 as isize)),
+                Some(LPARAM(initial_palette.paper_colorref().0 as isize)),
             );
             let _ = SendMessageW(
                 editor_hwnd,
@@ -558,6 +561,32 @@ impl NoteWindow {
                 opacity,
                 LWA_COLORKEY | LWA_ALPHA,
             );
+        }
+    }
+
+    pub fn set_theme(&self, theme: &str) {
+        let Some(editor_hwnd) = window_state(self.hwnd).map(|state| {
+            let mut inner = state.inner.borrow_mut();
+            inner.theme_name = theme.to_string();
+            inner.editor_hwnd
+        }) else {
+            return;
+        };
+        let palette = PaperPalette::from_theme(theme);
+        if !editor_hwnd.0.is_null() {
+            // SAFETY: `editor_hwnd` is a valid `RICHEDIT50W` child window owned by `self.hwnd`.
+            unsafe {
+                let _ = SendMessageW(
+                    editor_hwnd,
+                    EM_SETBKGNDCOLOR,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(palette.paper_colorref().0 as isize)),
+                );
+            }
+        }
+        // SAFETY: `self.hwnd` is valid; request repaint without erasing background.
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
 
@@ -927,9 +956,11 @@ fn paint_double_buffered(hwnd: HWND) {
             inner.visibility == Visibility::RolledUp,
             inner.show_hover_buttons,
             inner.hovered_zone,
+            PaperPalette::from_theme(&inner.theme_name),
         )
     });
-    let Some((layout, title, rolled_up, show_hover_buttons, hovered_zone)) = snapshot else {
+    let Some((layout, title, rolled_up, show_hover_buttons, hovered_zone, palette)) = snapshot
+    else {
         return;
     };
 
@@ -954,6 +985,7 @@ fn paint_double_buffered(hwnd: HWND) {
             rolled_up,
             show_hover_buttons,
             hovered_zone,
+            &palette,
         );
         return;
     }
@@ -968,6 +1000,7 @@ fn paint_double_buffered(hwnd: HWND) {
             rolled_up,
             show_hover_buttons,
             hovered_zone,
+            &palette,
         );
         return;
     }
@@ -982,6 +1015,7 @@ fn paint_double_buffered(hwnd: HWND) {
         rolled_up,
         show_hover_buttons,
         hovered_zone,
+        &palette,
     );
     // SAFETY: Both `hdc` and `mem_dc.0` are valid DCs with matching dimensions.
     unsafe {
