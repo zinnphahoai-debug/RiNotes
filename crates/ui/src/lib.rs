@@ -1,4 +1,6 @@
 pub mod controller;
+mod mgr_layout;
+mod mgr_paint;
 pub mod mgr_win;
 pub mod note_win;
 pub mod theme;
