@@ -315,13 +315,13 @@ pub fn create_ui_font(dpi: u32, point_size: i32, bold: bool) -> OwnedHFont {
 
 /// Restores a previously selected GDI object when dropped so newly created objects are never
 /// deleted while still selected into an `HDC`.
-struct SelectedGdiObject {
+pub(crate) struct SelectedGdiObject {
     hdc: HDC,
     previous: HGDIOBJ,
 }
 
 impl SelectedGdiObject {
-    fn select(hdc: HDC, object: HGDIOBJ) -> Self {
+    pub(crate) fn select(hdc: HDC, object: HGDIOBJ) -> Self {
         // SAFETY: Caller ensures `hdc` is a valid device context and `object` is a valid GDI
         // object that outlives this guard.
         let previous = unsafe { SelectObject(hdc, object) };
@@ -567,8 +567,10 @@ fn paint_hover_buttons(
             } else {
                 cy + half / 2
             };
+            let right_wing_y = if rolled_up { wing_y - 1 } else { wing_y + 1 };
             draw_line(hdc, cx - half, wing_y, cx, tip_y);
-            draw_line(hdc, cx, tip_y, cx + half, wing_y);
+            // Extend 1px past the right wing because Win32 `LineTo` excludes the final endpoint.
+            draw_line(hdc, cx, tip_y, cx + half + 1, right_wing_y);
         } else {
             // Minimal crisp `×` glyph.
             draw_line(hdc, cx - half, cy - half, cx + half + 1, cy + half + 1);

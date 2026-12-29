@@ -12,7 +12,7 @@ use rinotes_platform::raii::{OwnedHBitmap, OwnedHFont, OwnedHMenu};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, EndPaint, HDC,
-    HGDIOBJ, InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient, SelectObject,
+    InvalidateRect, PAINTSTRUCT, SRCCOPY, ScreenToClient,
 };
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -44,8 +44,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::theme::{
-    COLOR_PAPER_YELLOW, COLORKEY_TRANSPARENT, HitZone, NoteLayoutMetrics, compute_note_layout,
-    create_ui_font, hit_test_note, is_hover_reveal_zone, paint_pinned_note, scale_dip,
+    COLOR_PAPER_YELLOW, COLORKEY_TRANSPARENT, HitZone, NoteLayoutMetrics, SelectedGdiObject,
+    compute_note_layout, create_ui_font, hit_test_note, is_hover_reveal_zone, paint_pinned_note,
+    scale_dip,
 };
 use crate::to_wide_null;
 
@@ -71,6 +72,9 @@ static NOTE_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 #[derive(Debug, Clone)]
 pub enum NoteUiEvent {
     ContentChanged { id: NoteId, content: String },
+    /// Emitted on `WM_EXITSIZEMOVE`. When `visibility == Visibility::RolledUp`, `rect.height`
+    /// is the compact rolled-up window height; callers (e.g.
+    /// `rinotes_core::store::NoteCollection::update_rect`) must preserve the stored expanded height.
     RectChanged { id: NoteId, rect: NoteRect },
     FocusLost { id: NoteId },
     ToggleRollUp { id: NoteId },
@@ -254,7 +258,6 @@ impl NoteWindow {
         let client_w = (client.right - client.left).max(0);
         let client_h = (client.bottom - client.top).max(0);
         let layout = compute_note_layout(client_w, client_h, actual_dpi, rolled_up);
-        let editor_font = create_ui_font(actual_dpi, EDITOR_FONT_PT, false);
         let editor_style = WS_CHILD
             | WS_CLIPCHILDREN
             | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
@@ -294,6 +297,18 @@ impl NoteWindow {
             }
         };
 
+        let font_handle = window_state(hwnd).map(|state| {
+            let mut inner = state.inner.borrow_mut();
+            inner.editor_hwnd = editor_hwnd;
+            inner.dpi = actual_dpi;
+            inner.layout = layout;
+            inner.suppress_change = true;
+            if actual_dpi != initial_dpi {
+                inner.editor_font = create_ui_font(actual_dpi, EDITOR_FONT_PT, false);
+            }
+            inner.editor_font.0
+        });
+
         // Configure RichEdit in plain-text mode for native Vietnamese IME (UniKey/EVKey) stability.
         // SAFETY: `editor_hwnd` is a valid `RICHEDIT50W` window owned by `hwnd`.
         unsafe {
@@ -315,21 +330,14 @@ impl NoteWindow {
                 Some(WPARAM(0)),
                 Some(LPARAM(ENM_CHANGE)),
             );
-            let _ = SendMessageW(
-                editor_hwnd,
-                WM_SETFONT,
-                Some(WPARAM(editor_font.0.0 as usize)),
-                Some(LPARAM(1)),
-            );
-        }
-
-        if let Some(state) = window_state(hwnd) {
-            let mut inner = state.inner.borrow_mut();
-            inner.editor_hwnd = editor_hwnd;
-            inner.editor_font = editor_font;
-            inner.dpi = actual_dpi;
-            inner.layout = layout;
-            inner.suppress_change = true;
+            if let Some(hfont) = font_handle {
+                let _ = SendMessageW(
+                    editor_hwnd,
+                    WM_SETFONT,
+                    Some(WPARAM(hfont.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
         }
 
         let wide_content = to_wide_null(&normalize_to_crlf(&note.content));
@@ -366,8 +374,39 @@ impl NoteWindow {
         })
     }
 
+    fn sync_visibility_before_show(&self, visibility: Visibility) -> Option<HWND> {
+        let editor_hwnd = window_state(self.hwnd).map(|state| {
+            let mut inner = state.inner.borrow_mut();
+            inner.visibility = visibility;
+            inner.editor_hwnd
+        });
+        recompute_and_position_editor(self.hwnd);
+        if let Some(editor) = editor_hwnd
+            && !editor.0.is_null()
+        {
+            let show_cmd = if visibility == Visibility::Expanded {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            };
+            // SAFETY: `editor` is a valid child window of `self.hwnd`.
+            unsafe {
+                let _ = ShowWindow(editor, show_cmd);
+            }
+        }
+        // SAFETY: `self.hwnd` is valid; request repaint without erasing background.
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+        editor_hwnd
+    }
+
     pub fn show_and_focus(&self, visibility: Visibility) {
-        let editor = window_state(self.hwnd).map(|s| s.inner.borrow().editor_hwnd);
+        if visibility == Visibility::Hidden {
+            self.hide();
+            return;
+        }
+        let editor = self.sync_visibility_before_show(visibility);
         // SAFETY: `self.hwnd` is valid for the lifetime of `self`.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
@@ -386,8 +425,10 @@ impl NoteWindow {
 
     pub fn show_no_activate(&self, visibility: Visibility) {
         if visibility == Visibility::Hidden {
+            self.hide();
             return;
         }
+        let _ = self.sync_visibility_before_show(visibility);
         // SAFETY: `self.hwnd` is valid; `SW_SHOWNOACTIVATE` restores without stealing focus.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -664,15 +705,26 @@ fn recompute_and_position_editor(hwnd: HWND) {
     }
 }
 
+fn resolve_hover_transition(
+    prev_show: bool,
+    prev_zone: HitZone,
+    next_zone: HitZone,
+) -> (bool, HitZone, bool) {
+    let show = is_hover_reveal_zone(next_zone);
+    let effective_zone = if show { next_zone } else { HitZone::None };
+    let changed = prev_show != show || prev_zone != effective_zone;
+    (show, effective_zone, changed)
+}
+
 fn update_hover_state(hwnd: HWND, client_x: i32, client_y: i32, is_nonclient: bool) {
     let Some((changed, track_nc, track_client)) = window_state(hwnd).map(|state| {
         let mut inner = state.inner.borrow_mut();
         let rolled_up = inner.visibility == Visibility::RolledUp;
         let zone = hit_test_note(&inner.layout, client_x, client_y, rolled_up);
-        let show = is_hover_reveal_zone(zone);
-        let changed = inner.show_hover_buttons != show || inner.hovered_zone != zone;
+        let (show, effective_zone, changed) =
+            resolve_hover_transition(inner.show_hover_buttons, inner.hovered_zone, zone);
         inner.show_hover_buttons = show;
-        inner.hovered_zone = if show { zone } else { HitZone::None };
+        inner.hovered_zone = effective_zone;
 
         let mut need_nc = false;
         let mut need_client = false;
@@ -918,8 +970,9 @@ fn paint_double_buffered(hwnd: HWND) {
         return;
     }
 
-    // SAFETY: `mem_dc.0` and `bitmap.0` are valid; `old_bmp` is restored before `bitmap` drops.
-    let old_bmp: HGDIOBJ = unsafe { SelectObject(mem_dc.0, bitmap.0.into()) };
+    // Drop order ensures `_bmp_guard` restores the previous bitmap before `bitmap` drops,
+    // followed by `mem_dc` and `_paint_guard`.
+    let _bmp_guard = SelectedGdiObject::select(mem_dc.0, bitmap.0.into());
     paint_pinned_note(
         mem_dc.0,
         &layout,
@@ -931,7 +984,6 @@ fn paint_double_buffered(hwnd: HWND) {
     // SAFETY: Both `hdc` and `mem_dc.0` are valid DCs with matching dimensions.
     unsafe {
         let _ = BitBlt(hdc, 0, 0, width, height, Some(mem_dc.0), 0, 0, SRCCOPY);
-        let _ = SelectObject(mem_dc.0, old_bmp);
     }
 }
 
@@ -1330,5 +1382,33 @@ mod tests {
 
         let positive = (320u32) | (240u32 << 16);
         assert_eq!(extract_signed_coords(LPARAM(positive as isize)), (320, 240));
+    }
+
+    #[test]
+    fn hover_transition_deduplicates_non_reveal_zones() {
+        assert_eq!(
+            resolve_hover_transition(false, HitZone::None, HitZone::Interior),
+            (false, HitZone::None, false)
+        );
+        assert_eq!(
+            resolve_hover_transition(false, HitZone::None, HitZone::ResizeLeft),
+            (false, HitZone::None, false)
+        );
+        assert_eq!(
+            resolve_hover_transition(false, HitZone::None, HitZone::Drag),
+            (true, HitZone::Drag, true)
+        );
+        assert_eq!(
+            resolve_hover_transition(true, HitZone::Drag, HitZone::Drag),
+            (true, HitZone::Drag, false)
+        );
+        assert_eq!(
+            resolve_hover_transition(true, HitZone::Drag, HitZone::HideButton),
+            (true, HitZone::HideButton, true)
+        );
+        assert_eq!(
+            resolve_hover_transition(true, HitZone::HideButton, HitZone::Interior),
+            (false, HitZone::None, true)
+        );
     }
 }
