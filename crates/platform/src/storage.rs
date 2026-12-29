@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -34,8 +34,11 @@ pub struct DataStore {
 impl DataStore {
     /// Resolves the default data directory:
     /// 1. `RINOTES_DATA_DIR` environment variable if set and non-empty.
-    /// 2. `<exe_dir>/data` if creatable and writable (portable-first).
-    /// 3. `%LOCALAPPDATA%\RiNotes` via `SHGetKnownFolderPath`.
+    /// 2. `%LOCALAPPDATA%\RiNotes` via `SHGetKnownFolderPath`.
+    ///
+    /// On startup, performs a safe one-time migration of missing `notes.json` / `settings.json`
+    /// from legacy `<exe_dir>/data` into `%LOCALAPPDATA%\RiNotes` without overwriting existing
+    /// files or failing on read-only executable directories.
     pub fn resolve_default() -> io::Result<Self> {
         if let Some(env_dir) = std::env::var_os("RINOTES_DATA_DIR")
             && !env_dir.is_empty()
@@ -43,17 +46,15 @@ impl DataStore {
             return Ok(Self::with_dir(env_dir));
         }
 
+        let target_dir = local_app_data_dir()?.join("RiNotes");
         if let Ok(exe_path) = std::env::current_exe()
             && let Some(exe_dir) = exe_path.parent()
         {
-            let portable_dir = exe_dir.join("data");
-            if probe_writable_dir(&portable_dir) {
-                return Ok(Self::with_dir(portable_dir));
-            }
+            let legacy_dir = exe_dir.join("data");
+            let _ = migrate_legacy_data_if_needed(&legacy_dir, &target_dir);
         }
 
-        let local_app_data = local_app_data_dir()?;
-        Ok(Self::with_dir(local_app_data.join("RiNotes")))
+        Ok(Self::with_dir(target_dir))
     }
 
     pub fn with_dir(dir: impl Into<PathBuf>) -> Self {
@@ -132,30 +133,72 @@ fn local_app_data_dir() -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(slice)))
 }
 
-fn probe_writable_dir(dir: &Path) -> bool {
-    if fs::create_dir_all(dir).is_err() {
-        return false;
+fn migrate_legacy_data_if_needed(legacy_dir: &Path, target_dir: &Path) -> io::Result<()> {
+    if legacy_dir == target_dir || !legacy_dir.is_dir() {
+        return Ok(());
     }
 
-    let pid = std::process::id();
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let probe_path = dir.join(format!(".write_probe.{pid}.{nanos}"));
-
-    let created = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe_path);
-    match created {
-        Ok(file) => {
-            drop(file);
-            let _ = fs::remove_file(&probe_path);
-            true
+    let mut first_err: Option<io::Error> = None;
+    for filename in ["notes.json", "settings.json"] {
+        if let Err(err) = atomic_copy_if_missing(&legacy_dir.join(filename), target_dir, filename)
+            && first_err.is_none()
+        {
+            first_err = Some(err);
         }
-        Err(_) => false,
     }
+
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn atomic_copy_if_missing(src: &Path, target_dir: &Path, filename: &str) -> io::Result<()> {
+    let dst = target_dir.join(filename);
+    if !src.is_file() || dst.exists() {
+        return Ok(());
+    }
+
+    fs::create_dir_all(target_dir)?;
+    let bytes = fs::read(src)?;
+    let tmp = tmp_path_for(&dst);
+
+    let write_result = (|| -> io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+
+    let tmp_wide = path_to_wide_null(&tmp);
+    let dst_wide = path_to_wide_null(&dst);
+    // SAFETY: Both `tmp_wide` and `dst_wide` are valid NUL-terminated UTF-16 buffers that
+    // remain alive for the entire `MoveFileExW` call. Omitting `MOVEFILE_REPLACE_EXISTING`
+    // ensures concurrent writers can never be overwritten during migration.
+    let result = unsafe {
+        MoveFileExW(
+            PCWSTR(tmp_wide.as_ptr()),
+            PCWSTR(dst_wide.as_ptr()),
+            MOVEFILE_WRITE_THROUGH,
+        )
+    };
+
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
+        if matches!(
+            crate::extract_win32_error(&err),
+            Some(code) if code == ERROR_ALREADY_EXISTS.0 || code == ERROR_FILE_EXISTS.0
+        ) {
+            return Ok(());
+        }
+        return Err(crate::win32_io_error(err));
+    }
+
+    Ok(())
 }
 
 fn path_to_wide_null(path: &Path) -> Vec<u16> {
@@ -490,5 +533,48 @@ mod tests {
             .and_then(|n| n.to_str())
             .expect("backup filename utf8");
         assert!(name.ends_with("-1"), "expected -1 suffix, got {name}");
+    }
+
+    #[test]
+    fn migrate_legacy_data_copies_missing_files_without_overwriting_existing() {
+        let legacy = TempDirGuard::new("migrate_legacy");
+        let target = TempDirGuard::new("migrate_target");
+
+        fs::write(legacy.path().join("notes.json"), b"legacy-notes").expect("write legacy notes");
+        fs::write(legacy.path().join("settings.json"), b"legacy-settings")
+            .expect("write legacy settings");
+        fs::write(target.path().join("notes.json"), b"existing-notes")
+            .expect("write existing notes");
+
+        migrate_legacy_data_if_needed(legacy.path(), target.path()).expect("migrate");
+
+        assert_eq!(
+            fs::read(target.path().join("notes.json")).expect("read target notes"),
+            b"existing-notes"
+        );
+        assert_eq!(
+            fs::read(target.path().join("settings.json")).expect("read target settings"),
+            b"legacy-settings"
+        );
+        assert_eq!(
+            fs::read(legacy.path().join("notes.json")).expect("legacy notes preserved"),
+            b"legacy-notes"
+        );
+        assert_eq!(
+            fs::read(legacy.path().join("settings.json")).expect("legacy settings preserved"),
+            b"legacy-settings"
+        );
+        assert!(!target.path().join("notes.json.tmp").exists());
+        assert!(!target.path().join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn migrate_legacy_data_noop_when_legacy_dir_missing() {
+        let root = TempDirGuard::new("migrate_noop");
+        let legacy = root.path().join("missing_data");
+        let target = root.path().join("target_data");
+
+        migrate_legacy_data_if_needed(&legacy, &target).expect("migrate noop");
+        assert!(!target.exists());
     }
 }

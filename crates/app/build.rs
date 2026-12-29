@@ -4,15 +4,21 @@ use std::path::PathBuf;
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 const APP_ICON_GROUP_ID: u16 = 1;
+const VERSION_INFO_ID: u16 = 1;
 const RES_HEADER_SIZE: u32 = 32;
 const LANG_EN_US: u16 = 0x0409;
+const CODEPAGE_UNICODE: u16 = 0x04B0;
 const MEM_ICON: u16 = 0x1010;
 const MEM_GROUP_ICON: u16 = 0x1030;
+const MEM_VERSION: u16 = 0x0030;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=assets/rinotes.ico");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
 
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     if target_env != "msvc" {
@@ -23,8 +29,9 @@ fn main() {
     let ico_path = manifest_dir.join("assets").join("rinotes.ico");
     let ico_bytes = fs::read(&ico_path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", ico_path.display()));
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
 
-    let res_bytes = ico_to_win32_res(&ico_bytes);
+    let res_bytes = build_win32_res(&ico_bytes, &pkg_version);
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let res_path = out_dir.join("rinotes.res");
     fs::write(&res_path, res_bytes)
@@ -33,7 +40,7 @@ fn main() {
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
 }
 
-fn ico_to_win32_res(ico: &[u8]) -> Vec<u8> {
+fn build_win32_res(ico: &[u8], pkg_version: &str) -> Vec<u8> {
     assert!(ico.len() >= 6, "ICO file too short for ICONDIR header");
     let reserved = read_u16(ico, 0);
     let icon_type = read_u16(ico, 2);
@@ -91,7 +98,127 @@ fn ico_to_win32_res(ico: &[u8]) -> Vec<u8> {
     res.extend_from_slice(&group);
     pad_to_4(&mut res);
 
+    let version_info = build_vs_version_info(pkg_version);
+    write_res_header(
+        &mut res,
+        version_info.len() as u32,
+        RT_VERSION,
+        VERSION_INFO_ID,
+        MEM_VERSION,
+        LANG_EN_US,
+    );
+    res.extend_from_slice(&version_info);
+    pad_to_4(&mut res);
+
     res
+}
+
+fn parse_version_quad(version: &str) -> (u16, u16, u16, u16) {
+    let core = version.split(['-', '+']).next().unwrap_or(version);
+    let mut parts = core.split('.').map(|s| s.parse::<u16>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn push_utf16_null(out: &mut Vec<u8>, s: &str) {
+    for unit in s.encode_utf16() {
+        out.extend_from_slice(&unit.to_le_bytes());
+    }
+    out.extend_from_slice(&0u16.to_le_bytes());
+}
+
+fn finalize_block_len(block: &mut [u8]) {
+    let len = u16::try_from(block.len()).expect("version info block exceeds u16::MAX bytes");
+    block[0..2].copy_from_slice(&len.to_le_bytes());
+}
+
+fn build_version_string_entry(key: &str, value: &str) -> Vec<u8> {
+    let value_units: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_len_words =
+        u16::try_from(value_units.len()).expect("version string value exceeds u16::MAX words");
+
+    let mut block = Vec::new();
+    block.extend_from_slice(&0u16.to_le_bytes()); // wLength placeholder
+    block.extend_from_slice(&value_len_words.to_le_bytes()); // wValueLength (in UTF-16 words)
+    block.extend_from_slice(&1u16.to_le_bytes()); // wType = text
+    push_utf16_null(&mut block, key);
+    pad_to_4(&mut block);
+    for unit in value_units {
+        block.extend_from_slice(&unit.to_le_bytes());
+    }
+    finalize_block_len(&mut block);
+    block
+}
+
+fn build_version_container(w_type: u16, key: &str, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+    let value_len_bytes =
+        u16::try_from(value.len()).expect("version block value exceeds u16::MAX bytes");
+
+    let mut block = Vec::new();
+    block.extend_from_slice(&0u16.to_le_bytes()); // wLength placeholder
+    block.extend_from_slice(&value_len_bytes.to_le_bytes()); // wValueLength (in bytes)
+    block.extend_from_slice(&w_type.to_le_bytes());
+    push_utf16_null(&mut block, key);
+    pad_to_4(&mut block);
+    if !value.is_empty() {
+        block.extend_from_slice(value);
+    }
+    for child in children {
+        pad_to_4(&mut block);
+        block.extend_from_slice(child);
+    }
+    finalize_block_len(&mut block);
+    block
+}
+
+fn build_vs_version_info(pkg_version: &str) -> Vec<u8> {
+    let (major, minor, patch, build) = parse_version_quad(pkg_version);
+    let version_ms = (u32::from(major) << 16) | u32::from(minor);
+    let version_ls = (u32::from(patch) << 16) | u32::from(build);
+    let file_version_str = format!("{major}.{minor}.{patch}.{build}");
+
+    let mut fixed = Vec::with_capacity(52);
+    for field in [
+        0xFEEF_04BDu32, // dwSignature
+        0x0001_0000u32, // dwStrucVersion
+        version_ms,     // dwFileVersionMS
+        version_ls,     // dwFileVersionLS
+        version_ms,     // dwProductVersionMS
+        version_ls,     // dwProductVersionLS
+        0x0000_003Fu32, // dwFileFlagsMask
+        0x0000_0000u32, // dwFileFlags
+        0x0004_0004u32, // dwFileOS = VOS_NT_WINDOWS32
+        0x0000_0001u32, // dwFileType = VFT_APP
+        0x0000_0000u32, // dwFileSubtype
+        0x0000_0000u32, // dwFileDateMS
+        0x0000_0000u32, // dwFileDateLS
+    ] {
+        fixed.extend_from_slice(&field.to_le_bytes());
+    }
+
+    let entries = [
+        build_version_string_entry("CompanyName", "RiNotes"),
+        build_version_string_entry("FileDescription", "RiNotes"),
+        build_version_string_entry("FileVersion", &file_version_str),
+        build_version_string_entry("InternalName", "rinotes"),
+        build_version_string_entry("OriginalFilename", "rinotes.exe"),
+        build_version_string_entry("ProductName", "RiNotes"),
+        build_version_string_entry("ProductVersion", pkg_version),
+    ];
+    let string_table = build_version_container(1, "040904B0", &[], &entries);
+    let string_file_info = build_version_container(1, "StringFileInfo", &[], &[string_table]);
+
+    let mut translation = Vec::with_capacity(4);
+    translation.extend_from_slice(&LANG_EN_US.to_le_bytes());
+    translation.extend_from_slice(&CODEPAGE_UNICODE.to_le_bytes());
+    let var_entry = build_version_container(0, "Translation", &translation, &[]);
+    let var_file_info = build_version_container(1, "VarFileInfo", &[], &[var_entry]);
+
+    build_version_container(0, "VS_VERSION_INFO", &fixed, &[string_file_info, var_file_info])
 }
 
 fn write_res_header(

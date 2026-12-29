@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT,
     WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    WS_EX_APPWINDOW, WS_MAXIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_THICKFRAME,
 };
 use windows::core::{PCWSTR, w};
 
@@ -57,8 +57,10 @@ const EDIT_HEIGHT_DIP: f32 = 20.0;
 
 const INITIAL_WIDTH_DIP: i32 = 400;
 const INITIAL_HEIGHT_DIP: i32 = 640;
-const MIN_WIDTH_DIP: i32 = 340;
-const MIN_HEIGHT_DIP: i32 = 500;
+
+const MANAGER_WINDOW_STYLE: WINDOW_STYLE = WINDOW_STYLE(
+    (WS_OVERLAPPEDWINDOW.0 & !WS_MAXIMIZEBOX.0 & !WS_THICKFRAME.0) | WS_CLIPCHILDREN.0,
+);
 
 const SETTING_DIM_STEP: i32 = 20;
 const SCROLL_STEP_DIP: f32 = 48.0;
@@ -186,8 +188,7 @@ impl ManagerWindow {
         // SAFETY: Passing `None` returns the current process executable module handle.
         let hinstance = unsafe { GetModuleHandleW(None)? };
         let initial_dpi = system_dpi();
-        let win_w = scale_dip(INITIAL_WIDTH_DIP, initial_dpi);
-        let win_h = scale_dip(INITIAL_HEIGHT_DIP, initial_dpi);
+        let (win_w, win_h) = manager_outer_size_px(initial_dpi);
         let (x, y) = centered_origin_on_primary(win_w, win_h);
 
         let validated_settings = settings.clone().validated();
@@ -238,7 +239,7 @@ impl ManagerWindow {
                 WS_EX_APPWINDOW,
                 MANAGER_WINDOW_CLASS,
                 w!("RiNotes"),
-                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                MANAGER_WINDOW_STYLE,
                 x,
                 y,
                 win_w,
@@ -306,8 +307,7 @@ impl ManagerWindow {
         }
 
         if actual_dpi != initial_dpi {
-            let scaled_w = scale_dip(INITIAL_WIDTH_DIP, actual_dpi);
-            let scaled_h = scale_dip(INITIAL_HEIGHT_DIP, actual_dpi);
+            let (scaled_w, scaled_h) = manager_outer_size_px(actual_dpi);
             let (sx, sy) = centered_origin_on_primary(scaled_w, scaled_h);
             // SAFETY: `hwnd` is valid and owned by this `ManagerWindow`.
             unsafe {
@@ -539,6 +539,27 @@ fn window_dpi(hwnd: HWND, fallback: u32) -> u32 {
         0 => fallback.max(96),
         dpi => dpi,
     }
+}
+
+fn manager_outer_size_px(dpi: u32) -> (i32, i32) {
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: scale_dip(INITIAL_WIDTH_DIP, dpi),
+        bottom: scale_dip(INITIAL_HEIGHT_DIP, dpi),
+    };
+    // SAFETY: `rect` is valid writable stack storage; falls back to client size
+    // if `AdjustWindowRectExForDpi` fails.
+    let _ = unsafe {
+        AdjustWindowRectExForDpi(
+            &mut rect,
+            MANAGER_WINDOW_STYLE,
+            false,
+            WS_EX_APPWINDOW,
+            dpi,
+        )
+    };
+    (rect.right - rect.left, rect.bottom - rect.top)
 }
 
 fn centered_origin_on_primary(win_w: i32, win_h: i32) -> (i32, i32) {
@@ -1625,27 +1646,13 @@ unsafe extern "system" fn manager_wnd_proc(
             let mmi_ptr = lparam.0 as *mut MINMAXINFO;
             if !mmi_ptr.is_null() {
                 let dpi = window_state(hwnd).map_or_else(system_dpi, |s| s.inner.borrow().dpi);
-                let mut min_rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: scale_dip(MIN_WIDTH_DIP, dpi),
-                    bottom: scale_dip(MIN_HEIGHT_DIP, dpi),
-                };
-                // SAFETY: `min_rect` is valid writable stack storage; falls back to client size
-                // if `AdjustWindowRectExForDpi` fails.
-                let _ = unsafe {
-                    AdjustWindowRectExForDpi(
-                        &mut min_rect,
-                        WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                        false,
-                        WS_EX_APPWINDOW,
-                        dpi,
-                    )
-                };
+                let (outer_w, outer_h) = manager_outer_size_px(dpi);
                 // SAFETY: Win32 provides a writable `MINMAXINFO` pointer for this message.
                 let mmi = unsafe { &mut *mmi_ptr };
-                mmi.ptMinTrackSize.x = min_rect.right - min_rect.left;
-                mmi.ptMinTrackSize.y = min_rect.bottom - min_rect.top;
+                mmi.ptMinTrackSize.x = outer_w;
+                mmi.ptMinTrackSize.y = outer_h;
+                mmi.ptMaxTrackSize.x = outer_w;
+                mmi.ptMaxTrackSize.y = outer_h;
             }
             LRESULT(0)
         }
@@ -1681,6 +1688,7 @@ unsafe extern "system" fn manager_wnd_proc(
                 if !suggested_ptr.is_null() {
                     // SAFETY: During `WM_DPICHANGED`, `lparam` points to a valid suggested `RECT`.
                     let suggested = unsafe { &*suggested_ptr };
+                    let (outer_w, outer_h) = manager_outer_size_px(new_dpi);
                     // SAFETY: `hwnd` is a valid top-level window owned by this process.
                     unsafe {
                         let _ = SetWindowPos(
@@ -1688,8 +1696,8 @@ unsafe extern "system" fn manager_wnd_proc(
                             None,
                             suggested.left,
                             suggested.top,
-                            suggested.right - suggested.left,
-                            suggested.bottom - suggested.top,
+                            outer_w,
+                            outer_h,
                             SWP_NOZORDER | SWP_NOACTIVATE,
                         );
                     }

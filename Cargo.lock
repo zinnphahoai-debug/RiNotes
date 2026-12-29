@@ -34,7 +34,7 @@ dependencies = [
 
 [[package]]
 name = "rinotes-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rinotes-core",
  "rinotes-platform",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "rinotes-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "rinotes-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rinotes-core",
  "serde",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "rinotes-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rinotes-core",
  "rinotes-platform",
