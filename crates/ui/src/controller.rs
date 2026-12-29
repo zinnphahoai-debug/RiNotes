@@ -29,7 +29,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow};
 use crate::note_win::{NoteEventSink, NoteUiEvent, NoteWindow};
-use crate::theme::scale_dip;
+use crate::theme::{next_theme, scale_dip};
 use crate::to_wide_null;
 
 const TRAY_OWNER_CLASS: PCWSTR = w!("RiNotesTrayOwner");
@@ -183,7 +183,15 @@ impl AppController {
         controller.dispatcher.state.borrow_mut().tray = Some(tray);
 
         let manager_sink = make_manager_sink(&controller.dispatcher);
-        let manager = ManagerWindow::create(&settings, manager_sink)?;
+        let data_dir = controller
+            .dispatcher
+            .state
+            .borrow()
+            .store
+            .dir()
+            .display()
+            .to_string();
+        let manager = ManagerWindow::create(&settings, data_dir, manager_sink)?;
         controller.dispatcher.state.borrow_mut().manager = Some(manager);
 
         let is_first_launch = controller.dispatcher.state.borrow().collection.all().is_empty();
@@ -486,6 +494,14 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             };
             create_and_show_note(dispatcher, anchor);
         }
+        ManagerUiEvent::CreateNoteWithContent(content) => {
+            flush_pending_saves_inner(dispatcher, false);
+            let anchor = {
+                let state = dispatcher.state.borrow();
+                last_visible_note_rect(&state)
+            };
+            create_and_show_note_with_content(dispatcher, anchor, Some(content));
+        }
         ManagerUiEvent::OpenNote(id) => {
             flush_pending_saves_inner(dispatcher, false);
             let target = {
@@ -509,6 +525,79 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 refresh_manager_list(dispatcher);
             }
         }
+        ManagerUiEvent::ToggleNoteVisibility(id) => {
+            flush_pending_saves_inner(dispatcher, false);
+            let current_vis = dispatcher
+                .state
+                .borrow()
+                .collection
+                .get(&id)
+                .map(|n| n.visibility);
+            match current_vis {
+                Some(Visibility::Expanded) => {
+                    let hid = dispatcher.state.borrow_mut().collection.hide_note(&id);
+                    if hid {
+                        {
+                            let state = dispatcher.state.borrow();
+                            if let Some(win) = state.note_windows.get(&id) {
+                                win.hide();
+                            }
+                        }
+                        save_notes_now(dispatcher);
+                        refresh_manager_list(dispatcher);
+                    }
+                }
+                Some(Visibility::RolledUp | Visibility::Hidden) => {
+                    let target = {
+                        let mut state = dispatcher.state.borrow_mut();
+                        if state.collection.show_note_from_manager(&id).is_none() {
+                            return;
+                        }
+                        let Some(note) = state.collection.get(&id) else {
+                            return;
+                        };
+                        let clamped = clamp_rect_to_monitors(note.rect, &state.monitors);
+                        state.collection.update_rect(&id, clamped);
+                        let Some(snapshot) = state.collection.get(&id).cloned() else {
+                            return;
+                        };
+                        Some((snapshot, clamped))
+                    };
+                    if let Some((snapshot, clamped)) = target {
+                        save_notes_now(dispatcher);
+                        open_or_focus_note_window(dispatcher, &snapshot, clamped, true);
+                        refresh_manager_list(dispatcher);
+                    }
+                }
+                None => {}
+            }
+        }
+        ManagerUiEvent::CycleNoteTheme(id) => {
+            flush_pending_saves_inner(dispatcher, false);
+            let next = {
+                let mut state = dispatcher.state.borrow_mut();
+                let Some(current) = state.collection.get(&id).map(|n| n.style.theme.clone()) else {
+                    return;
+                };
+                let next = next_theme(&current);
+                let updated = state
+                    .collection
+                    .update_theme(&id, next.to_string(), now_unix_secs());
+                updated.then_some(next)
+            };
+            if let Some(next_theme_id) = next {
+                {
+                    let state = dispatcher.state.borrow();
+                    if let Some(win) = state.note_windows.get(&id) {
+                        win.set_theme(next_theme_id);
+                    }
+                }
+                save_notes_now(dispatcher);
+                refresh_manager_list(dispatcher);
+            }
+        }
+        ManagerUiEvent::ShowAll => show_all_notes(dispatcher),
+        ManagerUiEvent::HideAll => hide_all_notes(dispatcher),
         ManagerUiEvent::DeleteNote(id) => {
             flush_pending_saves_inner(dispatcher, false);
             let (deleted, removed_win) = {
@@ -587,51 +676,8 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
         TrayMenuCommand::OpenManager => {
             show_manager_and_refresh(dispatcher);
         }
-        TrayMenuCommand::ShowAll => {
-            flush_pending_saves_inner(dispatcher, false);
-            let restored = {
-                let mut state = dispatcher.state.borrow_mut();
-                let ids = state.collection.show_all();
-                let mut items = Vec::with_capacity(ids.len());
-                for id in ids {
-                    if let Some(note) = state.collection.get(&id) {
-                        let clamped = clamp_rect_to_monitors(note.rect, &state.monitors);
-                        state.collection.update_rect(&id, clamped);
-                        if let Some(updated) = state.collection.get(&id) {
-                            items.push((updated.clone(), clamped));
-                        }
-                    }
-                }
-                items
-            };
-            if !restored.is_empty() {
-                save_notes_now(dispatcher);
-                for (note, clamped) in restored {
-                    open_or_focus_note_window(dispatcher, &note, clamped, false);
-                }
-                if is_manager_visible(dispatcher) {
-                    refresh_manager_list(dispatcher);
-                }
-            }
-        }
-        TrayMenuCommand::HideAll => {
-            flush_pending_saves_inner(dispatcher, false);
-            let hidden_ids = dispatcher.state.borrow_mut().collection.hide_all();
-            if !hidden_ids.is_empty() {
-                {
-                    let state = dispatcher.state.borrow();
-                    for id in &hidden_ids {
-                        if let Some(win) = state.note_windows.get(id) {
-                            win.hide();
-                        }
-                    }
-                }
-                save_notes_now(dispatcher);
-                if is_manager_visible(dispatcher) {
-                    refresh_manager_list(dispatcher);
-                }
-            }
-        }
+        TrayMenuCommand::ShowAll => show_all_notes(dispatcher),
+        TrayMenuCommand::HideAll => hide_all_notes(dispatcher),
         TrayMenuCommand::Exit => {
             dispatcher.quitting.set(true);
             {
@@ -796,7 +842,62 @@ fn cascade_rect_for_dpi(
     clamp_rect_to_monitors(raw, monitors)
 }
 
+fn show_all_notes(dispatcher: &Rc<Dispatcher>) {
+    flush_pending_saves_inner(dispatcher, false);
+    let restored = {
+        let mut state = dispatcher.state.borrow_mut();
+        let ids = state.collection.show_all();
+        let mut items = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(note) = state.collection.get(&id) {
+                let clamped = clamp_rect_to_monitors(note.rect, &state.monitors);
+                state.collection.update_rect(&id, clamped);
+                if let Some(updated) = state.collection.get(&id) {
+                    items.push((updated.clone(), clamped));
+                }
+            }
+        }
+        items
+    };
+    if !restored.is_empty() {
+        save_notes_now(dispatcher);
+        for (note, clamped) in restored {
+            open_or_focus_note_window(dispatcher, &note, clamped, false);
+        }
+        if is_manager_visible(dispatcher) {
+            refresh_manager_list(dispatcher);
+        }
+    }
+}
+
+fn hide_all_notes(dispatcher: &Rc<Dispatcher>) {
+    flush_pending_saves_inner(dispatcher, false);
+    let hidden_ids = dispatcher.state.borrow_mut().collection.hide_all();
+    if !hidden_ids.is_empty() {
+        {
+            let state = dispatcher.state.borrow();
+            for id in &hidden_ids {
+                if let Some(win) = state.note_windows.get(id) {
+                    win.hide();
+                }
+            }
+        }
+        save_notes_now(dispatcher);
+        if is_manager_visible(dispatcher) {
+            refresh_manager_list(dispatcher);
+        }
+    }
+}
+
 fn create_and_show_note(dispatcher: &Rc<Dispatcher>, anchor: Option<NoteRect>) {
+    create_and_show_note_with_content(dispatcher, anchor, None);
+}
+
+fn create_and_show_note_with_content(
+    dispatcher: &Rc<Dispatcher>,
+    anchor: Option<NoteRect>,
+    initial_content: Option<String>,
+) {
     let note = {
         let mut state = dispatcher.state.borrow_mut();
         let dpi = system_dpi();
@@ -811,9 +912,17 @@ fn create_and_show_note(dispatcher: &Rc<Dispatcher>, anchor: Option<NoteRect>) {
         };
         let id = next_note_id(&mut state);
         let settings = state.settings.clone();
+        let now = now_unix_secs();
         state
             .collection
-            .create_note(id, rect, now_unix_secs(), &settings)
+            .create_note(id.clone(), rect, now, &settings);
+        if let Some(content) = initial_content {
+            state.collection.update_content(&id, content, now);
+        }
+        state
+            .collection
+            .get(&id)
+            .expect("newly created note must exist")
             .clone()
     };
 

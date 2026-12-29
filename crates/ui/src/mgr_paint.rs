@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Temporary until Task C wires mgr_win.rs.
-
 use rinotes_core::model::Visibility;
 use rinotes_core::settings::AppSettings;
 use windows::Foundation::Numerics::Vector2;

@@ -1,5 +1,3 @@
-#![allow(dead_code)] // Temporary until Task C wires mgr_win.rs.
-
 use rinotes_core::model::{Note, NoteId, Visibility};
 use rinotes_core::store::derive_title;
 
@@ -81,21 +79,6 @@ impl RectF {
 
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
-    }
-
-    pub fn inset(&self, dx: f32, dy: f32) -> Self {
-        let mid_x = self.center_x();
-        let mid_y = self.center_y();
-        let left = (self.left + dx).min(mid_x);
-        let right = (self.right - dx).max(mid_x);
-        let top = (self.top + dy).min(mid_y);
-        let bottom = (self.bottom - dy).max(mid_y);
-        Self {
-            left,
-            top,
-            right,
-            bottom,
-        }
     }
 }
 
