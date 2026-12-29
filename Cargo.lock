@@ -61,6 +61,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinotes-setup"
+version = "0.2.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "rinotes-ui"
 version = "0.2.0"
 dependencies = [

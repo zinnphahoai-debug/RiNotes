@@ -1,0 +1,15 @@
+[package]
+name = "rinotes-setup"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "RiNotes-Setup"
+path = "src/main.rs"
+
+[dependencies]
+windows.workspace = true
+
+[lints]
+workspace = true
