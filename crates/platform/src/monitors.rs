@@ -1,9 +1,18 @@
+use std::ffi::c_void;
+
 use rinotes_core::geometry::MonitorRect;
-use windows::Win32::Foundation::{LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
-use windows::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
+};
 use windows::core::BOOL;
 
 /// Enumerates the work area rectangles of all active display monitors.
@@ -72,9 +81,158 @@ unsafe extern "system" fn collect_monitor_work_area(
     BOOL(1)
 }
 
+struct BlockingWindowCollector {
+    self_pid: u32,
+    rects: Vec<MonitorRect>,
+}
+
+/// Returns `true` for Windows desktop/shell chrome window classes that never count as user apps.
+fn is_ignored_shell_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Progman"
+            | "WorkerW"
+            | "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TaskListThumbnailWnd"
+            | "Windows.UI.Core.CoreWindow"
+            | "ApplicationManager_DesktopShellWindow"
+            | "ForegroundStaging"
+            | "EdgeUiInputTopWndClass"
+    )
+}
+
+/// Enumerates visible, non-minimized, non-cloaked top-level app window rects owned by other processes.
+pub fn enumerate_blocking_window_rects(self_pid: u32) -> Vec<MonitorRect> {
+    let mut collector = BlockingWindowCollector {
+        self_pid,
+        rects: Vec::new(),
+    };
+    let ptr: *mut BlockingWindowCollector = &mut collector;
+
+    // SAFETY: `ptr` points to stack-local `collector`, which lives for the entire synchronous
+    // duration of `EnumWindows` and is only accessed on this thread.
+    unsafe {
+        let _ = EnumWindows(Some(collect_blocking_window), LPARAM(ptr as isize));
+    }
+
+    collector.rects
+}
+
+/// Callback invoked synchronously by `EnumWindows` for each top-level window.
+///
+/// # Safety
+/// `lparam` must be a valid non-null pointer to a `BlockingWindowCollector` alive for the duration
+/// of the `EnumWindows` call.
+unsafe extern "system" fn collect_blocking_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam.0 == 0 {
+        return BOOL(0);
+    }
+    // SAFETY: `hwnd` is supplied by `EnumWindows`.
+    if unsafe { !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() } {
+        return BOOL(1);
+    }
+
+    // SAFETY: Caller `enumerate_blocking_window_rects` passes a live `&mut BlockingWindowCollector`.
+    let collector = unsafe { &mut *(lparam.0 as *mut BlockingWindowCollector) };
+
+    let mut pid: u32 = 0;
+    // SAFETY: `hwnd` is valid and `pid` is writable stack storage.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 || pid == collector.self_pid {
+        return BOOL(1);
+    }
+
+    let mut cloaked: u32 = 0;
+    // SAFETY: `cloaked` is writable 4-byte storage matching `DWMWA_CLOAKED`.
+    let cloaked_ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast::<c_void>(),
+            size_of::<u32>() as u32,
+        )
+    }
+    .is_ok();
+    if cloaked_ok && cloaked != 0 {
+        return BOOL(1);
+    }
+
+    // SAFETY: `hwnd` is valid; reading extended style flags has no pointer side effects.
+    let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    if (ex_style & WS_EX_TOOLWINDOW.0) != 0 || (ex_style & WS_EX_TRANSPARENT.0) != 0 {
+        return BOOL(1);
+    }
+
+    let mut class_buf = [0u16; 128];
+    // SAFETY: `class_buf` is a writable UTF-16 slice passed to `GetClassNameW`.
+    let class_len = unsafe { GetClassNameW(hwnd, &mut class_buf) };
+    if class_len > 0 {
+        let len = (class_len as usize).min(class_buf.len());
+        let class_name = String::from_utf16_lossy(&class_buf[..len]);
+        if is_ignored_shell_class(&class_name) {
+            return BOOL(1);
+        }
+    }
+
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is writable stack storage matching `DWMWA_EXTENDED_FRAME_BOUNDS`.
+    let got_dwm = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut rect as *mut RECT).cast::<c_void>(),
+            size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok();
+    if !got_dwm {
+        // SAFETY: `hwnd` is valid and `rect` is writable stack storage.
+        if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+            return BOOL(1);
+        }
+    }
+
+    if rect.right.saturating_sub(rect.left) <= 1 || rect.bottom.saturating_sub(rect.top) <= 1 {
+        return BOOL(1);
+    }
+
+    collector.rects.push(MonitorRect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    });
+    BOOL(1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn is_ignored_shell_class_filters_desktop_and_keeps_app_classes() {
+        for class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "NotifyIconOverflowWindow",
+            "TaskListThumbnailWnd",
+            "Windows.UI.Core.CoreWindow",
+            "ApplicationManager_DesktopShellWindow",
+            "ForegroundStaging",
+            "EdgeUiInputTopWndClass",
+        ] {
+            assert!(is_ignored_shell_class(class), "expected ignored: {class}");
+        }
+        assert!(!is_ignored_shell_class("Chrome_WidgetWin_1"));
+        assert!(!is_ignored_shell_class("Notepad"));
+        assert!(!is_ignored_shell_class("CabinetWClass"));
+    }
 
     #[test]
     fn enumerate_monitor_work_areas_returns_at_least_one_valid_monitor() {

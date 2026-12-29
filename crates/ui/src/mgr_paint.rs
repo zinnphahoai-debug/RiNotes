@@ -918,7 +918,7 @@ impl D2dManagerRenderer {
         let (status_label, dot_color) = match card.visibility {
             Visibility::Expanded => ("Đang mở", DOT_EXPANDED),
             Visibility::RolledUp => ("Cuộn gọn", DOT_ROLLED),
-            Visibility::Bubble => ("Bong bóng", DOT_BUBBLE),
+            Visibility::Bubble => ("Ở góc", DOT_BUBBLE),
             Visibility::Hidden => ("Đang ẩn", DOT_HIDDEN),
         };
         fill_circle(rt, brush, card.rect.left + 14.0, (meta_top + meta_bottom) * 0.5, 3.0, dot_color);
@@ -1216,7 +1216,7 @@ impl D2dManagerRenderer {
         self.draw_text(
             rt,
             brush,
-            "Tự thu gọn thành bong bóng nổi khi không dùng",
+            "Tự ẩn vào góc màn hình khi làm việc; tự hiện lại khi trống",
             &self.formats.ui_regular,
             RectF::new(
                 layout.autohide_card_rect.left + 16.0,
