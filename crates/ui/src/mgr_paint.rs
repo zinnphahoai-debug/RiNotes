@@ -30,7 +30,7 @@ use windows::core::{HRESULT, Result, w};
 
 use crate::mgr_layout::{
     CARD_RADIUS_DIP, CardItemLayout, LayoutMode, ManagerHit, NotesViewLayout, RectF,
-    SettingsViewLayout,
+    SettingsViewLayout, filter_chip_label,
 };
 use crate::theme::PaperPalette;
 
@@ -314,6 +314,8 @@ pub struct D2dManagerRenderer {
     rt: Option<ID2D1HwndRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
     cached_hwnd: HWND,
+    last_size: (u32, u32),
+    last_dpi: u32,
 }
 
 impl D2dManagerRenderer {
@@ -345,22 +347,40 @@ impl D2dManagerRenderer {
             rt: None,
             brush: None,
             cached_hwnd: HWND::default(),
+            last_size: (0, 0),
+            last_dpi: 0,
         })
     }
 
     pub fn resize(&mut self, phys_w: u32, phys_h: u32, dpi: u32) {
         if let Some(rt) = &self.rt {
-            let safe_dpi = dpi.max(96) as f32;
-            let size = D2D_SIZE_U {
-                width: phys_w.max(1),
-                height: phys_h.max(1),
-            };
+            let safe_dpi_u32 = dpi.max(96);
+            let safe_size = (phys_w.max(1), phys_h.max(1));
             // SAFETY: `rt` is a valid live `ID2D1HwndRenderTarget` created by this renderer.
             unsafe {
-                rt.SetDpi(safe_dpi, safe_dpi);
-                let _ = rt.Resize(&size);
+                if self.last_dpi != safe_dpi_u32 {
+                    let safe_dpi = safe_dpi_u32 as f32;
+                    rt.SetDpi(safe_dpi, safe_dpi);
+                    self.last_dpi = safe_dpi_u32;
+                }
+                if self.last_size != safe_size {
+                    let size = D2D_SIZE_U {
+                        width: safe_size.0,
+                        height: safe_size.1,
+                    };
+                    if rt.Resize(&size).is_ok() {
+                        self.last_size = safe_size;
+                    }
+                }
             }
         }
+    }
+
+    fn reset_target(&mut self) {
+        self.rt = None;
+        self.brush = None;
+        self.last_size = (0, 0);
+        self.last_dpi = 0;
     }
 
     pub fn paint_notes_view(
@@ -386,9 +406,11 @@ impl D2dManagerRenderer {
             let end_res = unsafe { rt.EndDraw(None, None) };
             match end_res {
                 Ok(()) => return Ok(()),
-                Err(err) if err.code() == D2DERR_RECREATE_TARGET && attempt == 0 => {
-                    self.rt = None;
-                    self.brush = None;
+                Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+                    self.reset_target();
+                    if attempt == 1 {
+                        return Err(err);
+                    }
                 }
                 Err(err) => return Err(err),
             }
@@ -419,9 +441,11 @@ impl D2dManagerRenderer {
             let end_res = unsafe { rt.EndDraw(None, None) };
             match end_res {
                 Ok(()) => return Ok(()),
-                Err(err) if err.code() == D2DERR_RECREATE_TARGET && attempt == 0 => {
-                    self.rt = None;
-                    self.brush = None;
+                Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+                    self.reset_target();
+                    if attempt == 1 {
+                        return Err(err);
+                    }
                 }
                 Err(err) => return Err(err),
             }
@@ -437,15 +461,16 @@ impl D2dManagerRenderer {
         dpi: u32,
     ) -> Result<(ID2D1HwndRenderTarget, ID2D1SolidColorBrush)> {
         if self.cached_hwnd != hwnd {
-            self.rt = None;
-            self.brush = None;
+            self.reset_target();
             self.cached_hwnd = hwnd;
         }
 
-        let safe_dpi = dpi.max(96) as f32;
+        let safe_dpi_u32 = dpi.max(96);
+        let safe_dpi = safe_dpi_u32 as f32;
+        let safe_size = (phys_w.max(1), phys_h.max(1));
         let size = D2D_SIZE_U {
-            width: phys_w.max(1),
-            height: phys_h.max(1),
+            width: safe_size.0,
+            height: safe_size.1,
         };
 
         if self.rt.is_none() || self.brush.is_none() {
@@ -479,11 +504,18 @@ impl D2dManagerRenderer {
             let brush = unsafe { rt.CreateSolidColorBrush(&TEXT_PRIMARY, None)? };
             self.rt = Some(rt);
             self.brush = Some(brush);
+            self.last_size = safe_size;
+            self.last_dpi = safe_dpi_u32;
         } else if let Some(rt) = &self.rt {
             // SAFETY: `rt` is valid and matches `hwnd`.
             unsafe {
-                rt.SetDpi(safe_dpi, safe_dpi);
-                let _ = rt.Resize(&size);
+                if self.last_dpi != safe_dpi_u32 {
+                    rt.SetDpi(safe_dpi, safe_dpi);
+                    self.last_dpi = safe_dpi_u32;
+                }
+                if self.last_size != safe_size && rt.Resize(&size).is_ok() {
+                    self.last_size = safe_size;
+                }
             }
         }
 
@@ -705,15 +737,15 @@ impl D2dManagerRenderer {
             let radius = rect.height() * 0.5;
             fill_round_rect(rt, brush, *rect, radius, fill);
             stroke_round_rect(rt, brush, *rect, radius, border, 1.0);
-            let text = format!("{} {}", filter.label(), count);
+            let text = format!("{} {}", filter_chip_label(*filter, layout.compact_filters), count);
             self.draw_text(rt, brush, &text, &self.formats.ui_small_center, *rect, fg);
         }
 
-        for (rect, label, hit) in [
-            (layout.show_all_btn, "Hiện hết", ManagerHit::ShowAll),
-            (layout.hide_all_btn, "Ẩn hết", ManagerHit::HideAll),
+        for (rect, label, is_hide_all, hit) in [
+            (layout.show_all_btn, "Hiện hết", false, ManagerHit::ShowAll),
+            (layout.hide_all_btn, "Ẩn hết", true, ManagerHit::HideAll),
         ] {
-            if rect.width() < 24.0 {
+            if rect.width() < 20.0 {
                 continue;
             }
             let hover = *state.hover == hit;
@@ -728,7 +760,18 @@ impl D2dManagerRenderer {
             let radius = rect.height() * 0.5;
             fill_round_rect(rt, brush, rect, radius, fill);
             stroke_round_rect(rt, brush, rect, radius, BORDER_HAIRLINE, 1.0);
-            self.draw_text(rt, brush, label, &self.formats.ui_small_center, rect, TEXT_SECONDARY);
+            if layout.compact_filters {
+                self.draw_visibility_icon(
+                    rt,
+                    brush,
+                    rect.center_x(),
+                    rect.center_y(),
+                    is_hide_all,
+                    TEXT_SECONDARY,
+                );
+            } else {
+                self.draw_text(rt, brush, label, &self.formats.ui_small_center, rect, TEXT_SECONDARY);
+            }
         }
     }
 
@@ -800,7 +843,7 @@ impl D2dManagerRenderer {
             );
 
             if !card.preview.is_empty() {
-                let body_top = title_top + measured_h.clamp(16.0, title_h) + 4.0;
+                let body_top = title_top + measured_h.clamp(16.0_f32.min(title_h), title_h) + 4.0;
                 if body_top + 14.0 <= content_bottom {
                     let body_rc = RectF::new(text_left, body_top, text_right, content_bottom);
                     self.draw_text(
@@ -1194,9 +1237,9 @@ impl D2dManagerRenderer {
         self.draw_settings_card(rt, brush, layout.storage_card_rect, "Lưu trữ & Lộ trình");
         let dir_rc = RectF::new(
             layout.storage_card_rect.left + 18.0,
-            layout.storage_card_rect.top + 44.0,
+            layout.storage_card_rect.top + 36.0,
             layout.storage_card_rect.right - 18.0,
-            layout.storage_card_rect.top + 64.0,
+            layout.storage_card_rect.top + 56.0,
         );
         self.draw_text(
             rt,
@@ -1208,7 +1251,7 @@ impl D2dManagerRenderer {
         );
 
         let mut pill_x = layout.storage_card_rect.left + 18.0;
-        let pill_y = layout.storage_card_rect.top + 74.0;
+        let pill_y = layout.storage_card_rect.top + 64.0;
         for label in ROADMAP_PILLS {
             let pw = label.chars().count() as f32 * 6.4 + 20.0;
             let prc = RectF::from_xywh(pill_x, pill_y, pw, 24.0);
@@ -1231,7 +1274,7 @@ impl D2dManagerRenderer {
         fill_round_rect(rt, brush, shadow, CARD_RADIUS_DIP, rgba(0, 0, 0, 0.03));
         fill_round_rect(rt, brush, rect, CARD_RADIUS_DIP, BG_SURFACE);
         stroke_round_rect(rt, brush, rect, CARD_RADIUS_DIP, BORDER_HAIRLINE, 1.0);
-        let title_rc = RectF::new(rect.left + 18.0, rect.top + 14.0, rect.right - 18.0, rect.top + 36.0);
+        let title_rc = RectF::new(rect.left + 18.0, rect.top + 10.0, rect.right - 18.0, rect.top + 30.0);
         self.draw_text(rt, brush, title, &self.formats.section_title, title_rc, TEXT_PRIMARY);
     }
 
