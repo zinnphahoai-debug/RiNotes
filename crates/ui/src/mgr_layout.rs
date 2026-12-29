@@ -10,7 +10,7 @@ pub const FILTER_HEIGHT_DIP: f32 = 34.0;
 pub const OUTER_PAD_DIP: f32 = 14.0;
 pub const CARD_GAP_DIP: f32 = 10.0;
 pub const CARD_MIN_HEIGHT_DIP: f32 = 88.0;
-pub const CARD_MAX_HEIGHT_DIP: f32 = 156.0;
+pub const CARD_MAX_HEIGHT_DIP: f32 = 172.0;
 pub const CARD_RADIUS_DIP: f32 = 6.0;
 pub const CARD_ACCENT_BAR_DIP: f32 = 5.0;
 pub const SCROLLBAR_WIDTH_DIP: f32 = 6.0;
@@ -28,8 +28,11 @@ const SEARCH_BOX_HEIGHT: f32 = 34.0;
 const FILTER_CHIP_HEIGHT: f32 = 24.0;
 const TOGGLE_ALL_BTN_W: f32 = 28.0;
 const EYE_BTN_SIZE: f32 = 26.0;
+const CARD_ACTION_BTN_SIZE: f32 = 26.0;
+const CARD_ACTION_BTN_GAP: f32 = 4.0;
+pub const CARD_FOOTER_HEIGHT_DIP: f32 = 30.0;
 const MORE_BTN_W: f32 = 28.0;
-const MORE_BTN_H: f32 = 22.0;
+const MORE_BTN_H: f32 = 20.0;
 const TOGGLE_W: f32 = 44.0;
 const TOGGLE_H: f32 = 24.0;
 const STEPPER_BTN_SIZE: f32 = 30.0;
@@ -107,7 +110,7 @@ impl VisibilityFilter {
         match self {
             Self::All => "Tất cả",
             Self::Expanded => "Mở",
-            Self::RolledUp => "Cuộn",
+            Self::RolledUp => "Bong bóng",
             Self::Hidden => "Ẩn",
         }
     }
@@ -133,6 +136,8 @@ pub struct StickyCardLayout {
     pub theme: String,
     pub updated_at: i64,
     pub more_btn: RectF,
+    pub color_btn: RectF,
+    pub toggle_vis_btn: RectF,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,6 +214,8 @@ pub enum ManagerHit {
     ScrollbarThumb,
     CardBody(NoteId),
     CardMore(NoteId),
+    CardColor(NoteId),
+    CardToggleVisibility(NoteId),
     SettingStartupToggle,
     SettingAutoHideToggle,
     SettingAutoHidePreset(u32),
@@ -313,8 +320,8 @@ fn estimate_card_height(title: &str, preview: &str, is_empty: bool, card_width: 
         est_lines.min(3.5) * 17.0 + 4.0
     };
 
-    // Accent strip (5) + metadata row (26) + title + preview + bottom pad (14).
-    (45.0 + title_h + preview_h).clamp(CARD_MIN_HEIGHT_DIP, CARD_MAX_HEIGHT_DIP)
+    // Accent strip (5) + metadata row (24) + gap (2) + title + preview + footer reserve (34).
+    (65.0 + title_h + preview_h).clamp(CARD_MIN_HEIGHT_DIP, CARD_MAX_HEIGHT_DIP)
 }
 
 fn compute_scrollbar(
@@ -529,9 +536,25 @@ pub fn compute_notes_view(
         );
         let more_btn = RectF::from_xywh(
             (rect.right - 8.0 - MORE_BTN_W).max(rect.left),
-            rect.top + CARD_ACCENT_BAR_DIP + 5.0,
+            rect.top + CARD_ACCENT_BAR_DIP + 4.0,
             MORE_BTN_W,
             MORE_BTN_H,
+        );
+        let footer_btn_y = (rect.bottom
+            - CARD_FOOTER_HEIGHT_DIP
+            + (CARD_FOOTER_HEIGHT_DIP - CARD_ACTION_BTN_SIZE) * 0.5)
+            .max(rect.top);
+        let toggle_vis_btn = RectF::from_xywh(
+            (rect.right - 8.0 - CARD_ACTION_BTN_SIZE).max(rect.left),
+            footer_btn_y,
+            CARD_ACTION_BTN_SIZE,
+            CARD_ACTION_BTN_SIZE,
+        );
+        let color_btn = RectF::from_xywh(
+            (toggle_vis_btn.left - CARD_ACTION_BTN_GAP - CARD_ACTION_BTN_SIZE).max(rect.left),
+            footer_btn_y,
+            CARD_ACTION_BTN_SIZE,
+            CARD_ACTION_BTN_SIZE,
         );
 
         cards.push(StickyCardLayout {
@@ -544,6 +567,8 @@ pub fn compute_notes_view(
             theme: item.note.style.theme.clone(),
             updated_at: item.note.updated_at,
             more_btn,
+            color_btn,
+            toggle_vis_btn,
         });
     }
 
@@ -800,6 +825,12 @@ pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
             if card.more_btn.contains(x, y) {
                 return ManagerHit::CardMore(card.note_id.clone());
             }
+            if card.color_btn.contains(x, y) {
+                return ManagerHit::CardColor(card.note_id.clone());
+            }
+            if card.toggle_vis_btn.contains(x, y) {
+                return ManagerHit::CardToggleVisibility(card.note_id.clone());
+            }
             return ManagerHit::CardBody(card.note_id.clone());
         }
     }
@@ -950,6 +981,37 @@ mod tests {
         );
         assert!(filtered_with_global_visible.any_visible_notes);
 
+        // Ensure "Bong bóng" and all chips still fit cleanly at 340 DIP even with 3-digit counts.
+        let many_notes: Vec<Note> = (0..120)
+            .map(|i| {
+                let vis = match i % 3 {
+                    0 => Visibility::Expanded,
+                    1 => Visibility::Bubble,
+                    _ => Visibility::Hidden,
+                };
+                make_note(&format!("m{i}"), "Note", vis, "pastel_yellow")
+            })
+            .collect();
+        let many_layout = compute_notes_view(
+            340.0,
+            500.0,
+            &many_notes,
+            VisibilityFilter::All,
+            false,
+            0.0,
+            true,
+        );
+        for (i, (filter, rect, _)) in many_layout.filter_chips.iter().enumerate() {
+            assert!(
+                rect.width() >= 36.0,
+                "chip {filter:?} too narrow with 3-digit counts: {rect:?}"
+            );
+            assert!(rect.right <= many_layout.toggle_all_btn.left);
+            if i + 1 < many_layout.filter_chips.len() {
+                assert!(rect.right <= many_layout.filter_chips[i + 1].1.left);
+            }
+        }
+
         // Header elements fit without overlap.
         assert!(layout.new_note_btn.right < layout.logo_rect.left);
         assert!(layout.logo_rect.right < layout.brand_rect.left);
@@ -1063,9 +1125,32 @@ mod tests {
             ManagerHit::CardMore(visible.note_id.clone())
         );
         assert_eq!(
+            hit_test_notes(
+                &scrolled,
+                visible.color_btn.center_x(),
+                visible.color_btn.center_y()
+            ),
+            ManagerHit::CardColor(visible.note_id.clone())
+        );
+        assert_eq!(
+            hit_test_notes(
+                &scrolled,
+                visible.toggle_vis_btn.center_x(),
+                visible.toggle_vis_btn.center_y()
+            ),
+            ManagerHit::CardToggleVisibility(visible.note_id.clone())
+        );
+        assert_eq!(
             hit_test_notes(&scrolled, visible.rect.center_x(), visible.rect.center_y()),
             ManagerHit::CardBody(visible.note_id.clone())
         );
+
+        let content_bottom = visible.rect.bottom - CARD_FOOTER_HEIGHT_DIP - 4.0;
+        assert!(content_bottom < visible.color_btn.top);
+        assert!(content_bottom < visible.toggle_vis_btn.top);
+        assert!(visible.color_btn.right <= visible.toggle_vis_btn.left);
+        assert_eq!(visible.color_btn.width(), 26.0);
+        assert_eq!(visible.toggle_vis_btn.width(), 26.0);
 
         // NaN / infinite scroll resets to 0.
         let nan_layout = compute_notes_view(

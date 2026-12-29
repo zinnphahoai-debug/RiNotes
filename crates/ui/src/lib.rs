@@ -1,5 +1,4 @@
 pub mod controller;
-mod dock_win;
 mod mgr_layout;
 mod mgr_paint;
 pub mod mgr_win;

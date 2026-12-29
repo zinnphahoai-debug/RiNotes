@@ -1,15 +1,19 @@
 use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHPen};
 use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
-    DT_SINGLELINE, DT_VCENTER, DrawTextW, Ellipse, FF_SWISS, FW_BOLD, FW_NORMAL, FillRect,
-    GetStockObject, HDC, HGDIOBJ, LineTo, MoveToEx, NULL_PEN, OUT_DEFAULT_PRECIS, PS_INSIDEFRAME,
-    PS_SOLID, Polygon, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW,
+    CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DrawTextW, Ellipse, FF_SWISS, FW_BOLD, FW_NORMAL,
+    FillRect, GetStockObject, HALFTONE, HDC, HGDIOBJ, LineTo, MoveToEx, NULL_BRUSH, NULL_PEN,
+    OUT_DEFAULT_PRECIS, PS_INSIDEFRAME, PS_SOLID, Polygon, RoundRect, SRCCOPY, SelectObject,
+    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
 };
 use windows::core::PCWSTR;
 
 use crate::to_wide_null;
+
+pub(crate) const LOGO_64_BGRA: &[u8] = include_bytes!("../assets/rinotes_logo_64.bgra");
+const _: () = assert!(LOGO_64_BGRA.len() == 64 * 64 * 4);
 
 pub const COLORKEY_TRANSPARENT: COLORREF = COLORREF(0x00FF00FF);
 pub const COLOR_PAPER_YELLOW: COLORREF = COLORREF(0x00CCF6FF); // #FFF6CC
@@ -124,12 +128,22 @@ pub fn next_theme(current: &str) -> &'static str {
     }
 }
 
-/// Extracts the first non-whitespace Unicode character of `content` uppercased, or `"•"` if blank.
-pub fn bubble_initial(content: &str) -> String {
-    match content.chars().find(|ch| !ch.is_whitespace()) {
-        Some(ch) => ch.to_uppercase().collect(),
-        None => "•".to_string(),
+/// Blends the 64×64 premultiplied BGRA Concept 04 logo onto an opaque `bg_rgb` background,
+/// returning a top-down 32-bpp BGRA `Vec<u32>` suitable for `StretchDIBits` with zero halo.
+pub(crate) fn blend_logo_on_rgb(bg_rgb: (u8, u8, u8)) -> Vec<u32> {
+    let mut out = Vec::with_capacity(64 * 64);
+    for px in LOGO_64_BGRA.as_chunks::<4>().0 {
+        let b = px[0] as u32;
+        let g = px[1] as u32;
+        let r = px[2] as u32;
+        let a = px[3] as u32;
+        let inv_a = 255 - a;
+        let out_b = (b + (bg_rgb.2 as u32 * inv_a + 127) / 255).min(255);
+        let out_g = (g + (bg_rgb.1 as u32 * inv_a + 127) / 255).min(255);
+        let out_r = (r + (bg_rgb.0 as u32 * inv_a + 127) / 255).min(255);
+        out.push(out_b | (out_g << 8) | (out_r << 16));
     }
+    out
 }
 
 /// Scales a device-independent pixel value to physical pixels at `dpi` (rounded to nearest).
@@ -521,21 +535,20 @@ pub fn paint_pinned_note(
 
     // Hover-only top-right minimal actions.
     if show_hover_buttons {
-        paint_hover_buttons(hdc, layout, rolled_up, hovered_zone, null_pen, palette);
+        paint_hover_buttons(hdc, layout, hovered_zone, null_pen, palette);
     }
 
     // Protruding push-pin drawn last so it overlaps the top card border cleanly.
     paint_push_pin(hdc, layout, null_pen, palette);
 }
 
-/// Paints a floating circular pastel chat-bubble note using non-alpha GDI primitives for
-/// halo-free color keying.
+/// Paints a floating circular pastel chat-bubble note displaying the Concept 04 RiNotes logo
+/// pre-blended onto the bubble fill for halo-free color keying.
 pub fn paint_bubble_note(
     hdc: HDC,
     width: i32,
     height: i32,
     dpi: u32,
-    content_initial: &str,
     palette: &PaperPalette,
     hovered: bool,
 ) {
@@ -561,10 +574,10 @@ pub fn paint_bubble_note(
         let _ = FillRect(hdc, &client_rc, colorkey_brush.0);
     }
 
-    let bg_color = if hovered {
-        palette.hover_colorref()
+    let (bg_color, bg_rgb) = if hovered {
+        (palette.hover_colorref(), palette.hover_rgb)
     } else {
-        palette.paper_colorref()
+        (palette.paper_colorref(), palette.paper_rgb)
     };
     // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
     let bubble_brush = OwnedHBrush(unsafe { CreateSolidBrush(bg_color) });
@@ -591,46 +604,45 @@ pub fn paint_bubble_note(
         }
     }
 
-    // Centered bold initial character inside the circular bubble.
-    let mut wide: Vec<u16> = content_initial.encode_utf16().collect();
-    if !wide.is_empty() {
-        let font = create_ui_font(safe_dpi, 14, true);
-        let _font_guard = SelectedGdiObject::select(hdc, font.0.into());
-        let mut text_rc = bubble_rc;
-        // SAFETY: `hdc` is valid with `font` selected; `wide` and `text_rc` are valid mutable
-        // stack buffers alive for the duration of `DrawTextW`.
-        unsafe {
-            let _ = SetBkMode(hdc, TRANSPARENT);
-            let _ = SetTextColor(hdc, COLOR_TEXT);
-            let _ = DrawTextW(
-                hdc,
-                &mut wide,
-                &mut text_rc,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-        }
-    }
+    let pixels = blend_logo_on_rgb(bg_rgb);
+    let logo_size = scale_dip(26, safe_dpi).clamp(1, width.min(height));
+    let dest_x = (width - logo_size) / 2;
+    let dest_y = (height - logo_size) / 2;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: 64,
+            biHeight: -64,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
 
-    // Tiny push-pin dot perched at the top-center rim of the bubble.
-    let pin_cx = width / 2;
-    let pin_r = scale_dip(4, safe_dpi).max(3);
-    let pin_border = scale_dip(1, safe_dpi).max(1);
-    // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
-    let pin_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_head_colorref()) });
-    // SAFETY: See above.
-    let pin_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, pin_border, COLOR_OUTLINE) });
-    {
-        let _brush_guard = SelectedGdiObject::select(hdc, pin_brush.0.into());
-        let _pen_guard = SelectedGdiObject::select(hdc, pin_pen.0.into());
-        // SAFETY: `hdc` is valid with `pin_brush` and `pin_pen` selected.
-        unsafe {
-            let _ = Ellipse(
-                hdc,
-                pin_cx - pin_r,
-                0,
-                pin_cx + pin_r + 1,
-                (pin_r * 2 + 1).min(height),
-            );
+    // SAFETY: `hdc` is valid, `pixels` contains exactly `64 * 64` 32-bpp BGRA pixels matching
+    // `bmi`, and `SetBrushOrgEx(0, 0)` keeps brush alignment valid after `HALFTONE`.
+    unsafe {
+        let prev_mode = SetStretchBltMode(hdc, HALFTONE);
+        let _ = SetBrushOrgEx(hdc, 0, 0, None);
+        let _ = StretchDIBits(
+            hdc,
+            dest_x,
+            dest_y,
+            logo_size,
+            logo_size,
+            0,
+            0,
+            64,
+            64,
+            Some(pixels.as_ptr().cast()),
+            &bmi,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+        if prev_mode != 0 {
+            let _ = SetStretchBltMode(hdc, windows::Win32::Graphics::Gdi::STRETCH_BLT_MODE(prev_mode));
         }
     }
 }
@@ -736,16 +748,19 @@ fn paint_rolled_up_title(hdc: HDC, layout: &NoteLayoutMetrics, title: &str) {
 fn paint_hover_buttons(
     hdc: HDC,
     layout: &NoteLayoutMetrics,
-    rolled_up: bool,
     hovered_zone: HitZone,
     null_pen: HGDIOBJ,
     palette: &PaperPalette,
 ) {
-    // SAFETY: Creating hover background brush and crisp glyph pen wrapped in RAII.
+    // SAFETY: Creating hover background brush, dot brush, and crisp glyph pen wrapped in RAII.
     let hover_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.hover_colorref()) });
+    // SAFETY: See above.
+    let dot_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_OUTLINE) });
     let stroke = scale_dip(1, layout.dpi).max(1);
     // SAFETY: See above.
     let glyph_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stroke, COLOR_OUTLINE) });
+    // SAFETY: `GetStockObject(NULL_BRUSH)` returns a permanent stock object (must not be deleted).
+    let null_brush = unsafe { GetStockObject(NULL_BRUSH) };
     let pill_radius = scale_dip(4, layout.dpi);
 
     for (rect, zone) in [
@@ -772,28 +787,32 @@ fn paint_hover_buttons(
             }
         }
 
-        let _pen_guard = SelectedGdiObject::select(hdc, glyph_pen.0.into());
         let cx = (rect.left + rect.right) / 2;
         let cy = (rect.top + rect.bottom) / 2;
         let half = (rect.width().min(rect.height()) / 5).max(2);
 
         if zone == HitZone::RollUpButton {
-            // Up chevron when expanded (roll up), down chevron when rolled up (expand).
-            let tip_y = if rolled_up {
-                cy + half / 2 + 1
-            } else {
-                cy - half / 2 - 1
-            };
-            let wing_y = if rolled_up {
-                cy - half / 2
-            } else {
-                cy + half / 2
-            };
-            let right_wing_y = if rolled_up { wing_y - 1 } else { wing_y + 1 };
-            draw_line(hdc, cx - half, wing_y, cx, tip_y);
-            // Extend 1px past the right wing because Win32 `LineTo` excludes the final endpoint.
-            draw_line(hdc, cx, tip_y, cx + half + 1, right_wing_y);
+            // Minimal circle-bubble glyph representing "Thu thành bong bóng".
+            let r = half.max(3);
+            {
+                let _brush_guard = SelectedGdiObject::select(hdc, null_brush);
+                let _pen_guard = SelectedGdiObject::select(hdc, glyph_pen.0.into());
+                // SAFETY: `hdc` is valid with `null_brush` and `glyph_pen` selected.
+                unsafe {
+                    let _ = Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+                }
+            }
+            let dot_r = (r / 2).max(1);
+            {
+                let _brush_guard = SelectedGdiObject::select(hdc, dot_brush.0.into());
+                let _pen_guard = SelectedGdiObject::select(hdc, null_pen);
+                // SAFETY: `hdc` is valid with `dot_brush` and `null_pen` selected.
+                unsafe {
+                    let _ = Ellipse(hdc, cx - dot_r, cy - dot_r, cx + dot_r + 1, cy + dot_r + 1);
+                }
+            }
         } else {
+            let _pen_guard = SelectedGdiObject::select(hdc, glyph_pen.0.into());
             // Minimal crisp `×` glyph.
             draw_line(hdc, cx - half, cy - half, cx + half + 1, cy + half + 1);
             draw_line(hdc, cx + half, cy - half, cx - half - 1, cy + half + 1);
@@ -1138,12 +1157,25 @@ mod tests {
     }
 
     #[test]
-    fn bubble_initial_handles_vietnamese_utf8_and_blank_content() {
-        assert_eq!(bubble_initial("Mua sữa"), "M");
-        assert_eq!(bubble_initial("Đi chơi"), "Đ");
-        assert_eq!(bubble_initial("  \n\t đặng văn"), "Đ");
-        assert_eq!(bubble_initial("  ớc mơ"), "Ớ");
-        assert_eq!(bubble_initial(""), "•");
-        assert_eq!(bubble_initial("   \n\t  "), "•");
+    fn blend_logo_on_rgb_blends_transparent_corner_and_preserves_center() {
+        let bg = (0xFF, 0xF6, 0xCC);
+        let blended = blend_logo_on_rgb(bg);
+        assert_eq!(blended.len(), 64 * 64);
+
+        let expected_bg = (bg.2 as u32) | ((bg.1 as u32) << 8) | ((bg.0 as u32) << 16);
+        assert_eq!(blended[0], expected_bg);
+
+        let center_idx = 32 * 64 + 32;
+        let src_b = LOGO_64_BGRA[center_idx * 4];
+        let src_g = LOGO_64_BGRA[center_idx * 4 + 1];
+        let src_r = LOGO_64_BGRA[center_idx * 4 + 2];
+        let src_a = LOGO_64_BGRA[center_idx * 4 + 3];
+        assert!(src_a > 0, "center pixel of Concept 04 logo must be visible");
+        let center_px = blended[center_idx];
+        assert_ne!(center_px, expected_bg);
+        if src_a == 255 {
+            let expected_center = (src_b as u32) | ((src_g as u32) << 8) | ((src_r as u32) << 16);
+            assert_eq!(center_px, expected_center);
+        }
     }
 }

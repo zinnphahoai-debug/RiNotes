@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
@@ -32,10 +32,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::dock_win::{DockEventSink, DockUiEvent, DockWindow};
 use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow};
 use crate::note_win::{NoteEventSink, NoteUiEvent, NoteWindow};
-use crate::theme::scale_dip;
+use crate::theme::{next_theme, scale_dip};
 use crate::to_wide_null;
 
 const TRAY_OWNER_CLASS: PCWSTR = w!("RiNotesTrayOwner");
@@ -51,7 +50,6 @@ static OWNER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 #[derive(Debug, Clone)]
 enum AppEvent {
     Note(NoteUiEvent),
-    Dock(DockUiEvent),
     Manager(ManagerUiEvent),
     TrayLeftClick,
     TrayContextMenu,
@@ -68,11 +66,11 @@ struct ControllerState {
     debouncer: SaveDebouncer,
     auto_hide: AutoHideTracker,
     reveal_tracker: DockRevealTracker,
+    auto_bubbled_ids: HashSet<NoteId>,
     last_autohide_check_ms: u64,
     last_reveal_check_ms: u64,
     monitors: Vec<MonitorRect>,
     note_windows: HashMap<NoteId, NoteWindow>,
-    dock: Option<DockWindow>,
     manager: Option<ManagerWindow>,
     tray: Option<TrayIcon>,
     owner_hwnd: HWND,
@@ -161,7 +159,6 @@ impl AppController {
         }
 
         let monitors = enumerate_monitor_work_areas();
-        let primary_monitor = primary_monitor_or_fallback(&monitors);
         let dispatcher = Rc::new(Dispatcher {
             state: RefCell::new(ControllerState {
                 store,
@@ -170,11 +167,11 @@ impl AppController {
                 debouncer: SaveDebouncer::new(DEFAULT_SAVE_DELAY_MS),
                 auto_hide: AutoHideTracker::default(),
                 reveal_tracker: DockRevealTracker::default(),
+                auto_bubbled_ids: HashSet::new(),
                 last_autohide_check_ms: 0,
                 last_reveal_check_ms: 0,
                 monitors,
                 note_windows: HashMap::new(),
-                dock: None,
                 manager: None,
                 tray: None,
                 owner_hwnd: HWND::default(),
@@ -207,10 +204,6 @@ impl AppController {
 
         let tray = TrayIcon::new(owner_hwnd, WM_APP_TRAY, "RiNotes — Ghi chú nổi")?;
         controller.dispatcher.state.borrow_mut().tray = Some(tray);
-
-        let dock_sink = make_dock_sink(&controller.dispatcher);
-        let dock = DockWindow::create(primary_monitor, dock_sink)?;
-        controller.dispatcher.state.borrow_mut().dock = Some(dock);
 
         let manager_sink = make_manager_sink(&controller.dispatcher);
         let data_dir = controller
@@ -248,7 +241,6 @@ impl AppController {
             state.last_reveal_check_ms = now;
         }
 
-        sync_dock_badge(&controller.dispatcher);
         refresh_manager_list(&controller.dispatcher);
 
         let has_warnings = !controller
@@ -306,12 +298,11 @@ impl Drop for AppController {
         // Best-effort silent flush only: never open a modal `MessageBoxW` inside `Drop`.
         flush_pending_saves_inner(&self.dispatcher, true);
 
-        let (owner_hwnd, tray, dock, manager, note_windows) = {
+        let (owner_hwnd, tray, manager, note_windows) = {
             let mut state = self.dispatcher.state.borrow_mut();
             (
                 std::mem::take(&mut state.owner_hwnd),
                 state.tray.take(),
-                state.dock.take(),
                 state.manager.take(),
                 std::mem::take(&mut state.note_windows),
             )
@@ -328,7 +319,6 @@ impl Drop for AppController {
 
         // Remove tray icon and child windows before destroying the owner HWND.
         drop(tray);
-        drop(dock);
         drop(note_windows);
         drop(manager);
 
@@ -390,15 +380,6 @@ fn make_note_sink(dispatcher: &Rc<Dispatcher>) -> NoteEventSink {
     })
 }
 
-fn make_dock_sink(dispatcher: &Rc<Dispatcher>) -> DockEventSink {
-    let weak = Rc::downgrade(dispatcher);
-    Rc::new(move |event| {
-        if let Some(d) = weak.upgrade() {
-            post_event(&d, AppEvent::Dock(event));
-        }
-    })
-}
-
 fn make_manager_sink(dispatcher: &Rc<Dispatcher>) -> ManagerEventSink {
     let weak = Rc::downgrade(dispatcher);
     Rc::new(move |event| {
@@ -435,7 +416,6 @@ fn post_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
 fn handle_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
     match event {
         AppEvent::Note(note_event) => handle_note_event(dispatcher, note_event),
-        AppEvent::Dock(dock_event) => handle_dock_event(dispatcher, dock_event),
         AppEvent::Manager(mgr_event) => handle_manager_event(dispatcher, mgr_event),
         AppEvent::TrayLeftClick => handle_tray_left_click(dispatcher),
         AppEvent::TrayContextMenu => handle_tray_context_menu(dispatcher),
@@ -476,41 +456,45 @@ fn touch_auto_hide_if_visible(state: &mut ControllerState, id: &str, now_ms: u64
     }
 }
 
-fn toggle_roll_up_note(dispatcher: &Rc<Dispatcher>, id: NoteId) {
+/// Filters `Visibility::Bubble` notes to only those automatically bubbled by idle auto-hide so
+/// manually collapsed bubbles stay collapsed until clicked by the user.
+pub(crate) fn collect_auto_bubbled_notes(
+    collection: &NoteCollection,
+    auto_bubbled_ids: &HashSet<NoteId>,
+) -> Vec<(NoteId, NoteRect)> {
+    collection
+        .all()
+        .iter()
+        .filter(|n| n.visibility == Visibility::Bubble && auto_bubbled_ids.contains(&n.id))
+        .map(|n| (n.id.clone(), n.rect))
+        .collect()
+}
+
+fn collapse_note_to_bubble(dispatcher: &Rc<Dispatcher>, id: NoteId, is_auto: bool) {
     flush_pending_saves_inner(dispatcher, false);
-    let transition = {
+    let dpi = system_dpi();
+    let target = {
         let mut state = dispatcher.state.borrow_mut();
-        let Some(next) = state.collection.toggle_roll_up(&id) else {
+        if !state.collection.collapse_to_bubble(&id) {
             return;
-        };
+        }
         let Some(rect) = state.collection.get(&id).map(|n| n.rect) else {
             return;
         };
-        let target_rect = if next == Visibility::Expanded {
-            let clamped = clamp_rect_to_monitors(rect, &state.monitors);
-            state.collection.update_rect(&id, clamped);
-            clamped
-        } else {
-            rect
-        };
-        if next != Visibility::Hidden {
-            let now = monotonic_ms(&state);
-            state.auto_hide.touch(&id, now);
-        }
+        let clamped = clamp_note_rect_for_visibility(rect, Visibility::Bubble, &state.monitors, dpi);
+        state.collection.update_rect(&id, clamped);
+        state.auto_hide.remove(&id);
         state.reveal_tracker.remove(&id);
-        Some((next, target_rect))
-    };
-    if let Some((next, target_rect)) = transition {
-        save_notes_now(dispatcher);
-        {
-            let state = dispatcher.state.borrow();
-            if let Some(win) = state.note_windows.get(&id) {
-                win.set_visibility(next, target_rect);
-            }
+        if is_auto {
+            state.auto_bubbled_ids.insert(id.clone());
+        } else {
+            state.auto_bubbled_ids.remove(&id);
         }
-        sync_dock_badge(dispatcher);
-    }
-    if is_manager_visible(dispatcher) {
+        state.collection.get(&id).cloned().map(|n| (n, clamped))
+    };
+    if let Some((note_snapshot, clamped)) = target {
+        save_notes_now(dispatcher);
+        open_or_focus_note_window(dispatcher, &note_snapshot, clamped, false);
         refresh_manager_list(dispatcher);
     }
 }
@@ -521,6 +505,7 @@ fn hide_single_note(dispatcher: &Rc<Dispatcher>, id: NoteId, always_refresh: boo
         let mut state = dispatcher.state.borrow_mut();
         let hid = state.collection.hide_note(&id);
         state.auto_hide.remove(&id);
+        state.auto_bubbled_ids.remove(&id);
         state.reveal_tracker.remove(&id);
         hid
     };
@@ -534,7 +519,6 @@ fn hide_single_note(dispatcher: &Rc<Dispatcher>, id: NoteId, always_refresh: boo
             }
         }
         save_notes_now(dispatcher);
-        sync_dock_badge(dispatcher);
         if always_refresh || is_manager_visible(dispatcher) {
             refresh_manager_list(dispatcher);
         }
@@ -576,8 +560,8 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
         NoteUiEvent::FocusLost { id: _ } => {
             flush_pending_saves_inner(dispatcher, false);
         }
-        NoteUiEvent::ToggleRollUp { id } => {
-            toggle_roll_up_note(dispatcher, id);
+        NoteUiEvent::CollapseToBubble { id } => {
+            collapse_note_to_bubble(dispatcher, id, false);
         }
         NoteUiEvent::ExpandFromBubble { id } => {
             flush_pending_saves_inner(dispatcher, false);
@@ -593,6 +577,7 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
                 state.collection.update_rect(&id, clamped);
                 let now = monotonic_ms(&state);
                 state.auto_hide.touch(&id, now);
+                state.auto_bubbled_ids.remove(&id);
                 state.reveal_tracker.remove(&id);
                 let note_snapshot = state.collection.get(&id).cloned();
                 note_snapshot.map(|n| (n, clamped))
@@ -600,7 +585,6 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
             if let Some((note_snapshot, clamped)) = target {
                 save_notes_now(dispatcher);
                 open_or_focus_note_window(dispatcher, &note_snapshot, clamped, true);
-                sync_dock_badge(dispatcher);
                 if is_manager_visible(dispatcher) {
                     refresh_manager_list(dispatcher);
                 }
@@ -641,8 +625,8 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             };
             create_and_show_note(dispatcher, anchor);
         }
-        ManagerUiEvent::RollUpNote(id) => {
-            toggle_roll_up_note(dispatcher, id);
+        ManagerUiEvent::CollapseToBubble(id) => {
+            collapse_note_to_bubble(dispatcher, id, false);
         }
         ManagerUiEvent::OpenNote(id) => {
             flush_pending_saves_inner(dispatcher, false);
@@ -658,6 +642,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 state.collection.update_rect(&id, clamped);
                 let now = monotonic_ms(&state);
                 state.auto_hide.touch(&id, now);
+                state.auto_bubbled_ids.remove(&id);
                 state.reveal_tracker.remove(&id);
                 let Some(note_snapshot) = state.collection.get(&id).cloned() else {
                     return;
@@ -667,27 +652,32 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             if let Some((note_snapshot, clamped)) = target {
                 save_notes_now(dispatcher);
                 open_or_focus_note_window(dispatcher, &note_snapshot, clamped, true);
-                sync_dock_badge(dispatcher);
                 refresh_manager_list(dispatcher);
             }
         }
         ManagerUiEvent::HideNote(id) => {
             hide_single_note(dispatcher, id, true);
         }
-        ManagerUiEvent::SetNoteTheme(id, theme) => {
+        ManagerUiEvent::CycleNoteTheme(id) => {
             flush_pending_saves_inner(dispatcher, false);
-            let updated = {
+            let next_theme_id = {
                 let mut state = dispatcher.state.borrow_mut();
+                let Some(current) = state.collection.get(&id).map(|n| n.style.theme.clone()) else {
+                    return;
+                };
+                let next = next_theme(&current).to_string();
                 let updated = state
                     .collection
-                    .update_theme(&id, theme.clone(), now_unix_secs());
+                    .update_theme(&id, next.clone(), now_unix_secs());
                 if updated {
                     let now = monotonic_ms(&state);
                     touch_auto_hide_if_visible(&mut state, &id, now);
+                    Some(next)
+                } else {
+                    None
                 }
-                updated
             };
-            if updated {
+            if let Some(theme) = next_theme_id {
                 {
                     let state = dispatcher.state.borrow();
                     if let Some(win) = state.note_windows.get(&id) {
@@ -706,6 +696,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 let mut state = dispatcher.state.borrow_mut();
                 let deleted = state.collection.delete_note(&id);
                 state.auto_hide.remove(&id);
+                state.auto_bubbled_ids.remove(&id);
                 state.reveal_tracker.remove(&id);
                 let removed = state.note_windows.remove(&id);
                 (deleted, removed)
@@ -714,7 +705,6 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             drop(removed_win);
             if deleted {
                 save_notes_now(dispatcher);
-                sync_dock_badge(dispatcher);
             }
             refresh_manager_list(dispatcher);
         }
@@ -846,77 +836,6 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
     }
 }
 
-fn handle_dock_event(dispatcher: &Rc<Dispatcher>, event: DockUiEvent) {
-    match event {
-        DockUiEvent::RestoreAllDocked => restore_all_docked_notes(dispatcher),
-        DockUiEvent::OpenManager => show_manager_and_refresh(dispatcher),
-        DockUiEvent::NewNote => {
-            flush_pending_saves_inner(dispatcher, false);
-            let anchor = {
-                let state = dispatcher.state.borrow();
-                last_visible_note_rect(&state)
-            };
-            create_and_show_note(dispatcher, anchor);
-        }
-        DockUiEvent::HideAll => hide_all_notes(dispatcher),
-    }
-}
-
-fn sync_dock_badge(dispatcher: &Rc<Dispatcher>) {
-    let state = dispatcher.state.borrow();
-    if let Some(dock) = &state.dock {
-        let docked_count = state
-            .collection
-            .all()
-            .iter()
-            .filter(|n| n.visibility == Visibility::Bubble)
-            .count();
-        dock.update_count(docked_count);
-    }
-}
-
-fn restore_all_docked_notes(dispatcher: &Rc<Dispatcher>) {
-    flush_pending_saves_inner(dispatcher, false);
-    let restored = {
-        let mut state = dispatcher.state.borrow_mut();
-        let now = monotonic_ms(&state);
-        let docked_ids: Vec<NoteId> = state
-            .collection
-            .all()
-            .iter()
-            .filter(|n| n.visibility == Visibility::Bubble)
-            .map(|n| n.id.clone())
-            .collect();
-        let mut items = Vec::with_capacity(docked_ids.len());
-        for id in docked_ids {
-            if state.collection.expand_from_bubble(&id)
-                && let Some(rect) = state.collection.get(&id).map(|n| n.rect)
-            {
-                let clamped = clamp_rect_to_monitors(rect, &state.monitors);
-                state.collection.update_rect(&id, clamped);
-                state.auto_hide.touch(&id, now);
-                if let Some(snapshot) = state.collection.get(&id).cloned() {
-                    items.push((snapshot, clamped));
-                }
-            }
-        }
-        state.reveal_tracker.clear();
-        items
-    };
-    if !restored.is_empty() {
-        save_notes_now(dispatcher);
-        for (note, clamped) in restored {
-            open_or_focus_note_window(dispatcher, &note, clamped, false);
-        }
-        sync_dock_badge(dispatcher);
-        if is_manager_visible(dispatcher) {
-            refresh_manager_list(dispatcher);
-        }
-    } else {
-        sync_dock_badge(dispatcher);
-    }
-}
-
 fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
     let maybe_file = {
         let mut state = dispatcher.state.borrow_mut();
@@ -939,34 +858,35 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
 
     let mut blocking_windows_cache: Option<Vec<MonitorRect>> = None;
 
-    // Auto-Reveal check (every >= 300 ms ONLY when at least 1 note is docked).
-    let maybe_docked = {
+    // Auto-Reveal check (every >= 300 ms ONLY when at least 1 note was auto-bubbled).
+    let maybe_auto_bubbled = {
         let mut state = dispatcher.state.borrow_mut();
         let now = monotonic_ms(&state);
         if now.saturating_sub(state.last_reveal_check_ms) >= AUTO_REVEAL_CHECK_INTERVAL_MS {
             state.last_reveal_check_ms = now;
-            let docked: Vec<(NoteId, NoteRect)> = state
-                .collection
-                .all()
-                .iter()
-                .filter(|n| n.visibility == Visibility::Bubble)
-                .map(|n| (n.id.clone(), n.rect))
-                .collect();
-            if docked.is_empty() {
+            if state.auto_bubbled_ids.is_empty() {
                 state.reveal_tracker.clear();
                 None
             } else {
-                Some((now, docked))
+                let candidates =
+                    collect_auto_bubbled_notes(&state.collection, &state.auto_bubbled_ids);
+                if candidates.is_empty() {
+                    state.auto_bubbled_ids.clear();
+                    state.reveal_tracker.clear();
+                    None
+                } else {
+                    Some((now, candidates))
+                }
             }
         } else {
             None
         }
     };
-    if let Some((now, docked)) = maybe_docked {
+    if let Some((now, auto_bubbled)) = maybe_auto_bubbled {
         let blocking_windows = blocking_windows_cache
             .get_or_insert_with(|| enumerate_blocking_window_rects(std::process::id()));
         let ready_ids = dispatcher.state.borrow_mut().reveal_tracker.poll_ready_to_reveal(
-            &docked,
+            &auto_bubbled,
             blocking_windows,
             now,
             AUTO_REVEAL_DELAY_MS,
@@ -977,6 +897,7 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
                 let mut state = dispatcher.state.borrow_mut();
                 let mut items = Vec::with_capacity(ready_ids.len());
                 for id in ready_ids {
+                    state.auto_bubbled_ids.remove(&id);
                     if state.collection.expand_from_bubble(&id)
                         && let Some(rect) = state.collection.get(&id).map(|n| n.rect)
                     {
@@ -995,7 +916,6 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
                 for (note, clamped) in revealed {
                     open_or_focus_note_window(dispatcher, &note, clamped, false);
                 }
-                sync_dock_badge(dispatcher);
                 if is_manager_visible(dispatcher) {
                     refresh_manager_list(dispatcher);
                 }
@@ -1003,7 +923,7 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
         }
     }
 
-    // Auto-Hide check (every >= 1000 ms; only docks notes overlapped by another app window).
+    // Auto-Hide check (every >= 1000 ms; only collapses notes overlapped by another app window).
     let expired_ids = {
         let mut state = dispatcher.state.borrow_mut();
         let now = monotonic_ms(&state);
@@ -1029,35 +949,8 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
                 })
                 .collect()
         };
-        if !covered_ids.is_empty() {
-            flush_pending_saves_inner(dispatcher, false);
-            let docked_ids = {
-                let mut state = dispatcher.state.borrow_mut();
-                let mut ids = Vec::with_capacity(covered_ids.len());
-                for id in covered_ids {
-                    if state.collection.collapse_to_bubble(&id) {
-                        ids.push(id.clone());
-                    }
-                    state.auto_hide.remove(&id);
-                    state.reveal_tracker.remove(&id);
-                }
-                ids
-            };
-            if !docked_ids.is_empty() {
-                {
-                    let state = dispatcher.state.borrow();
-                    for id in &docked_ids {
-                        if let Some(win) = state.note_windows.get(id) {
-                            win.hide();
-                        }
-                    }
-                }
-                save_notes_now(dispatcher);
-                sync_dock_badge(dispatcher);
-                if is_manager_visible(dispatcher) {
-                    refresh_manager_list(dispatcher);
-                }
-            }
+        for id in covered_ids {
+            collapse_note_to_bubble(dispatcher, id, true);
         }
     }
 }
@@ -1181,9 +1074,6 @@ fn handle_display_changed(dispatcher: &Rc<Dispatcher>) {
     }
 
     let state = dispatcher.state.borrow();
-    if let Some(dock) = &state.dock {
-        dock.clamp_to_monitors(&state.monitors);
-    }
     for (id, rect) in visible_updates {
         if let Some(win) = state.note_windows.get(&id) {
             win.set_rect(rect);
@@ -1277,6 +1167,8 @@ fn show_all_notes(dispatcher: &Rc<Dispatcher>) {
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
             state.auto_hide.touch(&id, now);
+            state.auto_bubbled_ids.remove(&id);
+            state.reveal_tracker.remove(&id);
             if let Some(note) = state.collection.get(&id) {
                 let clamped = clamp_rect_to_monitors(note.rect, &state.monitors);
                 state.collection.update_rect(&id, clamped);
@@ -1306,6 +1198,7 @@ fn hide_all_notes(dispatcher: &Rc<Dispatcher>) {
         for id in &ids {
             state.auto_hide.remove(id);
         }
+        state.auto_bubbled_ids.clear();
         state.reveal_tracker.clear();
         ids
     };
@@ -1319,7 +1212,6 @@ fn hide_all_notes(dispatcher: &Rc<Dispatcher>) {
             }
         }
         save_notes_now(dispatcher);
-        sync_dock_badge(dispatcher);
         if is_manager_visible(dispatcher) {
             refresh_manager_list(dispatcher);
         }
@@ -1433,10 +1325,6 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
 
     let sink = make_note_sink(dispatcher);
     for note in to_restore {
-        // Docked notes (`Visibility::Bubble`) are represented collectively by the corner dock pill.
-        if note.visibility == Visibility::Bubble {
-            continue;
-        }
         match NoteWindow::create(&note, sink.clone()) {
             Ok(win) => {
                 win.show_no_activate(note.visibility);
@@ -1455,7 +1343,6 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
             }
         }
     }
-    sync_dock_badge(dispatcher);
 }
 
 fn open_or_focus_note_window(
@@ -2002,5 +1889,33 @@ mod tests {
             clamp_note_rect_for_visibility(rolled, Visibility::RolledUp, &[monitor], 96),
             rolled
         );
+    }
+
+    #[test]
+    fn collect_auto_bubbled_notes_excludes_manually_bubbled_and_non_bubble_notes() {
+        let mut collection = NoteCollection::default();
+        let settings = AppSettings::default();
+        let rect = NoteRect {
+            x: 20,
+            y: 40,
+            width: 280,
+            height: 260,
+        };
+
+        collection.create_note("auto_b".into(), rect, 100, &settings);
+        collection.collapse_to_bubble("auto_b");
+        collection.create_note("manual_b".into(), rect, 100, &settings);
+        collection.collapse_to_bubble("manual_b");
+        collection.create_note("expanded_id".into(), rect, 100, &settings);
+        collection.create_note("hidden_id".into(), rect, 100, &settings);
+        collection.hide_note("hidden_id");
+
+        let auto_ids = HashSet::from([
+            "auto_b".to_string(),
+            "expanded_id".to_string(),
+            "hidden_id".to_string(),
+        ]);
+        let candidates = collect_auto_bubbled_notes(&collection, &auto_ids);
+        assert_eq!(candidates, vec![("auto_b".to_string(), rect)]);
     }
 }

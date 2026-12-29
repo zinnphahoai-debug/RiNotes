@@ -30,16 +30,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetSystemMetrics, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, HMENU, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW,
     IDC_HAND, IDC_IBEAM, IDYES, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    MINMAXINFO, MessageBoxW, MoveWindow, PostMessageW, RegisterClassExW, SM_CXICON, SM_CXSMICON,
-    SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED,
-    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, MessageBoxW,
+    MoveWindow, PostMessageW, RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT,
+    WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -79,22 +79,8 @@ const COLOR_SEARCH_BG: COLORREF = rgb_colorref(0xF1, 0xF3, 0xF5);
 const COLOR_TEXT_PRIMARY: COLORREF = rgb_colorref(0x20, 0x21, 0x24);
 
 const CMD_OPEN: usize = 1;
-const CMD_ROLL_UP: usize = 2;
-const CMD_HIDE: usize = 3;
-const CMD_THEME_YELLOW: usize = 10;
-const CMD_THEME_BLUE: usize = 11;
-const CMD_THEME_MINT: usize = 12;
-const CMD_THEME_PINK: usize = 13;
-const CMD_THEME_WHITE: usize = 14;
+const CMD_COLLAPSE_BUBBLE: usize = 2;
 const CMD_DELETE: usize = 20;
-
-const THEME_MENU_ITEMS: [(usize, &str, &str); 5] = [
-    (CMD_THEME_YELLOW, "pastel_yellow", "Màu Vàng kem"),
-    (CMD_THEME_BLUE, "pastel_blue", "Màu Xanh dương"),
-    (CMD_THEME_MINT, "pastel_mint", "Màu Xanh mint"),
-    (CMD_THEME_PINK, "pastel_pink", "Màu Hồng pastel"),
-    (CMD_THEME_WHITE, "pastel_white", "Màu Trắng"),
-];
 
 static MANAGER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -104,9 +90,9 @@ pub enum ManagerUiEvent {
     SearchChanged(String),
     NewNote,
     OpenNote(NoteId),
-    RollUpNote(NoteId),
+    CollapseToBubble(NoteId),
     HideNote(NoteId),
-    SetNoteTheme(NoteId, String),
+    CycleNoteTheme(NoteId),
     DeleteNote(NoteId),
     ShowAll,
     HideAll,
@@ -480,7 +466,10 @@ pub(crate) const fn should_show_edit(tab: ManagerTab, focused: bool, has_text: b
 
 pub(crate) fn hovered_card_id(hit: &ManagerHit) -> Option<&str> {
     match hit {
-        ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => Some(id.as_str()),
+        ManagerHit::CardBody(id)
+        | ManagerHit::CardMore(id)
+        | ManagerHit::CardColor(id)
+        | ManagerHit::CardToggleVisibility(id) => Some(id.as_str()),
         _ => None,
     }
 }
@@ -1052,17 +1041,11 @@ fn append_menu_item(
     menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
     id: usize,
     label: &str,
-    checked: bool,
 ) -> Option<()> {
     let wide = to_wide_null(label);
-    let flags = if checked {
-        MF_STRING | MF_CHECKED
-    } else {
-        MF_STRING | MF_UNCHECKED
-    };
     // SAFETY: `menu` is a valid popup menu handle and `wide` is NUL-terminated UTF-16 alive
     // during `AppendMenuW`.
-    unsafe { AppendMenuW(menu, flags, id, PCWSTR(wide.as_ptr())) }.ok()
+    unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(wide.as_ptr())) }.ok()
 }
 
 fn append_menu_separator(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> Option<()> {
@@ -1071,16 +1054,16 @@ fn append_menu_separator(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) -
 }
 
 fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
-    let snapshot = window_state(hwnd).and_then(|state| {
+    let visibility = window_state(hwnd).and_then(|state| {
         let mut inner = state.inner.borrow_mut();
         inner.selected_note_id = Some(note_id.clone());
         inner
             .notes
             .iter()
             .find(|n| n.id == note_id)
-            .map(|n| (n.visibility, n.style.theme.clone()))
+            .map(|n| n.visibility)
     });
-    let Some((visibility, active_theme)) = snapshot else {
+    let Some(visibility) = visibility else {
         return;
     };
     invalidate(hwnd);
@@ -1090,40 +1073,16 @@ fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
         return;
     };
 
-    let roll_label = if visibility == Visibility::RolledUp {
-        "Mở rộng"
-    } else {
-        "Cuộn gọn"
-    };
-
-    if append_menu_item(menu.get(), CMD_OPEN, "Mở / Đưa lên trước", false).is_none() {
+    if append_menu_item(menu.get(), CMD_OPEN, "Mở / Đưa lên trước").is_none() {
         return;
     }
-    match visibility {
-        Visibility::Bubble => {
-            if append_menu_item(menu.get(), CMD_HIDE, "Ẩn hẳn", false).is_none() {
-                return;
-            }
-        }
-        Visibility::Expanded | Visibility::RolledUp => {
-            if append_menu_item(menu.get(), CMD_ROLL_UP, roll_label, false).is_none()
-                || append_menu_item(menu.get(), CMD_HIDE, "Ẩn ghi chú", false).is_none()
-            {
-                return;
-            }
-        }
-        Visibility::Hidden => {}
-    }
-    if append_menu_separator(menu.get()).is_none() {
+    if visibility == Visibility::Expanded
+        && append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng").is_none()
+    {
         return;
-    }
-    for (cmd_id, theme_id, label) in THEME_MENU_ITEMS {
-        if append_menu_item(menu.get(), cmd_id, label, active_theme == theme_id).is_none() {
-            return;
-        }
     }
     if append_menu_separator(menu.get()).is_none()
-        || append_menu_item(menu.get(), CMD_DELETE, "Xóa ghi chú...", false).is_none()
+        || append_menu_item(menu.get(), CMD_DELETE, "Xóa ghi chú...").is_none()
     {
         return;
     }
@@ -1147,18 +1106,9 @@ fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
 
     match selected {
         CMD_OPEN => emit_event(hwnd, ManagerUiEvent::OpenNote(note_id)),
-        CMD_ROLL_UP => emit_event(hwnd, ManagerUiEvent::RollUpNote(note_id)),
-        CMD_HIDE => emit_event(hwnd, ManagerUiEvent::HideNote(note_id)),
+        CMD_COLLAPSE_BUBBLE => emit_event(hwnd, ManagerUiEvent::CollapseToBubble(note_id)),
         CMD_DELETE => confirm_and_delete_note(hwnd, note_id),
-        other => {
-            if let Some((_, theme_id, _)) = THEME_MENU_ITEMS.iter().find(|(id, _, _)| *id == other)
-            {
-                emit_event(
-                    hwnd,
-                    ManagerUiEvent::SetNoteTheme(note_id, (*theme_id).to_string()),
-                );
-            }
-        }
+        _ => {}
     }
 }
 
@@ -1252,6 +1202,28 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
                 let _ = ClientToScreen(hwnd, &mut pt);
             }
             show_card_context_menu(hwnd, id, pt);
+        }
+        ManagerHit::CardColor(id) => {
+            emit_event(hwnd, ManagerUiEvent::CycleNoteTheme(id));
+        }
+        ManagerHit::CardToggleVisibility(id) => {
+            let visibility = window_state(hwnd).and_then(|state| {
+                state
+                    .inner
+                    .borrow()
+                    .notes
+                    .iter()
+                    .find(|n| n.id == id)
+                    .map(|n| n.visibility)
+            });
+            if let Some(vis) = visibility {
+                let event = if vis == Visibility::Hidden {
+                    ManagerUiEvent::OpenNote(id)
+                } else {
+                    ManagerUiEvent::HideNote(id)
+                };
+                emit_event(hwnd, event);
+            }
         }
         ManagerHit::SettingStartupToggle => {
             apply_setting_update(hwnd, |s| {
@@ -1555,7 +1527,10 @@ fn handle_lbutton_down(hwnd: HWND, lparam: LPARAM) -> LRESULT {
     if let Some(state) = window_state(hwnd) {
         let mut inner = state.inner.borrow_mut();
         match &hit {
-            ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => {
+            ManagerHit::CardBody(id)
+            | ManagerHit::CardMore(id)
+            | ManagerHit::CardColor(id)
+            | ManagerHit::CardToggleVisibility(id) => {
                 inner.selected_note_id = Some(id.clone());
             }
             _ => {}
@@ -1795,6 +1770,8 @@ unsafe extern "system" fn manager_wnd_proc(
                     | ManagerHit::ScrollbarThumb
                     | ManagerHit::CardBody(_)
                     | ManagerHit::CardMore(_)
+                    | ManagerHit::CardColor(_)
+                    | ManagerHit::CardToggleVisibility(_)
                     | ManagerHit::SettingStartupToggle
                     | ManagerHit::SettingAutoHideToggle
                     | ManagerHit::SettingAutoHidePreset(_)
@@ -1967,7 +1944,10 @@ unsafe extern "system" fn manager_wnd_proc(
                 let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
                 let hit = hit_test_active_tab(hwnd, px_to_dip(px_x, dpi), px_to_dip(px_y, dpi));
                 let card_id = match hit {
-                    ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => Some(id),
+                    ManagerHit::CardBody(id)
+                    | ManagerHit::CardMore(id)
+                    | ManagerHit::CardColor(id)
+                    | ManagerHit::CardToggleVisibility(id) => Some(id),
                     _ => None,
                 };
                 if let Some(id) = card_id {
@@ -2028,6 +2008,11 @@ mod tests {
     fn hovered_card_id_extracts_id_only_for_card_hits() {
         assert_eq!(hovered_card_id(&ManagerHit::CardBody("a".into())), Some("a"));
         assert_eq!(hovered_card_id(&ManagerHit::CardMore("b".into())), Some("b"));
+        assert_eq!(hovered_card_id(&ManagerHit::CardColor("c".into())), Some("c"));
+        assert_eq!(
+            hovered_card_id(&ManagerHit::CardToggleVisibility("d".into())),
+            Some("d")
+        );
         assert_eq!(hovered_card_id(&ManagerHit::SearchBox), None);
         assert_eq!(hovered_card_id(&ManagerHit::None), None);
     }

@@ -45,8 +45,8 @@ use windows::core::{PCWSTR, w};
 
 use crate::theme::{
     COLORKEY_TRANSPARENT, HitZone, NoteLayoutMetrics, PaperPalette, SelectedGdiObject,
-    bubble_initial, compute_note_layout, create_ui_font, hit_test_note, is_hover_reveal_zone,
-    paint_bubble_note, paint_pinned_note, scale_dip,
+    compute_note_layout, create_ui_font, hit_test_note, is_hover_reveal_zone, paint_bubble_note,
+    paint_pinned_note, scale_dip,
 };
 use crate::to_wide_null;
 
@@ -62,7 +62,7 @@ const ENM_CHANGE: isize = 0x0000_0001;
 const EN_SETFOCUS: u32 = 0x0100;
 
 const CMD_NEW_NOTE: usize = 1;
-const CMD_TOGGLE_ROLL_UP: usize = 2;
+const CMD_COLLAPSE_BUBBLE: usize = 2;
 const CMD_HIDE_NOTE: usize = 3;
 const CMD_OPEN_MANAGER: usize = 4;
 const CMD_EXPAND_BUBBLE: usize = 5;
@@ -81,7 +81,7 @@ pub enum NoteUiEvent {
     RectChanged { id: NoteId, rect: NoteRect },
     Activity { id: NoteId },
     FocusLost { id: NoteId },
-    ToggleRollUp { id: NoteId },
+    CollapseToBubble { id: NoteId },
     ExpandFromBubble { id: NoteId },
     HideRequested { id: NoteId },
     NewNoteFrom { id: NoteId },
@@ -108,7 +108,6 @@ struct NoteInner {
     theme_name: String,
     layout: NoteLayoutMetrics,
     title: String,
-    initial: String,
     show_hover_buttons: bool,
     hovered_zone: HitZone,
     pressed_button: Option<HitZone>,
@@ -199,7 +198,6 @@ impl NoteWindow {
                 theme_name: note.style.theme.clone(),
                 layout: initial_layout,
                 title: derive_title(&note.content, DEFAULT_TITLE_MAX_CHARS),
-                initial: bubble_initial(&note.content),
                 show_hover_buttons: false,
                 hovered_zone: HitZone::None,
                 pressed_button: None,
@@ -917,18 +915,11 @@ fn show_context_menu(hwnd: HWND) {
         {
             return;
         }
-    } else {
-        let toggle_label = if visibility == Visibility::RolledUp {
-            "Mở rộng"
-        } else {
-            "Cuộn gọn"
-        };
-        if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
-            || !append_menu_item(menu.get(), CMD_TOGGLE_ROLL_UP, toggle_label)
-            || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn ghi chú")
-        {
-            return;
-        }
+    } else if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
+        || !append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng")
+        || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn ghi chú")
+    {
+        return;
     }
     // SAFETY: `menu.get()` is a valid menu handle; `MF_SEPARATOR` ignores the text pointer.
     if unsafe { AppendMenuW(menu.get(), MF_SEPARATOR, 0, PCWSTR::null()) }.is_err() {
@@ -970,7 +961,7 @@ fn show_context_menu(hwnd: HWND) {
     match cmd.0 as usize {
         CMD_EXPAND_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::ExpandFromBubble { id }),
         CMD_NEW_NOTE => emit_event(hwnd, |id| NoteUiEvent::NewNoteFrom { id }),
-        CMD_TOGGLE_ROLL_UP => emit_event(hwnd, |id| NoteUiEvent::ToggleRollUp { id }),
+        CMD_COLLAPSE_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::CollapseToBubble { id }),
         CMD_HIDE_NOTE => emit_event(hwnd, |id| NoteUiEvent::HideRequested { id }),
         CMD_OPEN_MANAGER => emit_event(hwnd, |_| NoteUiEvent::OpenManager),
         _ => {}
@@ -1001,7 +992,6 @@ fn paint_double_buffered(hwnd: HWND) {
         (
             inner.layout.clone(),
             inner.title.clone(),
-            inner.initial.clone(),
             inner.dpi,
             inner.visibility,
             inner.bubble_hovered,
@@ -1013,7 +1003,6 @@ fn paint_double_buffered(hwnd: HWND) {
     let Some((
         layout,
         title,
-        initial,
         dpi,
         visibility,
         bubble_hovered,
@@ -1038,7 +1027,7 @@ fn paint_double_buffered(hwnd: HWND) {
 
     let paint_to = |target_dc: HDC| {
         if visibility == Visibility::Bubble {
-            paint_bubble_note(target_dc, width, height, dpi, &initial, &palette, bubble_hovered);
+            paint_bubble_note(target_dc, width, height, dpi, &palette, bubble_hovered);
         } else {
             paint_pinned_note(
                 target_dc,
@@ -1432,7 +1421,7 @@ unsafe extern "system" fn note_wnd_proc(
                             emit_event(hwnd, |id| NoteUiEvent::HideRequested { id });
                         }
                         HitZone::RollUpButton => {
-                            emit_event(hwnd, |id| NoteUiEvent::ToggleRollUp { id });
+                            emit_event(hwnd, |id| NoteUiEvent::CollapseToBubble { id });
                         }
                         _ => {}
                     }
@@ -1477,7 +1466,7 @@ unsafe extern "system" fn note_wnd_proc(
                         ) == HitZone::Drag
                 });
             if is_drag {
-                emit_event(hwnd, |id| NoteUiEvent::ToggleRollUp { id });
+                emit_event(hwnd, |id| NoteUiEvent::CollapseToBubble { id });
                 return LRESULT(0);
             }
             // SAFETY: Forward unhandled double-clicks to Win32.
@@ -1500,7 +1489,7 @@ unsafe extern "system" fn note_wnd_proc(
                 ) == HitZone::Drag
             });
             if is_drag {
-                emit_event(hwnd, |id| NoteUiEvent::ToggleRollUp { id });
+                emit_event(hwnd, |id| NoteUiEvent::CollapseToBubble { id });
             }
             LRESULT(0)
         }
@@ -1568,11 +1557,8 @@ unsafe extern "system" fn note_wnd_proc(
                 if is_change {
                     let content = read_editor_text(editor_hwnd);
                     let title = derive_title(&content, DEFAULT_TITLE_MAX_CHARS);
-                    let initial = bubble_initial(&content);
                     if let Some(state) = window_state(hwnd) {
-                        let mut inner = state.inner.borrow_mut();
-                        inner.title = title;
-                        inner.initial = initial;
+                        state.inner.borrow_mut().title = title;
                     }
                     if rolled_up {
                         // SAFETY: `hwnd` is valid; repaint title text in rolled-up strip.

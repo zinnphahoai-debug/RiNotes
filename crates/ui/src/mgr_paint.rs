@@ -29,14 +29,12 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{HRESULT, Result, w};
 
 use crate::mgr_layout::{
-    CARD_ACCENT_BAR_DIP, CARD_RADIUS_DIP, ManagerHit, NotesViewLayout, RectF, SettingsViewLayout,
-    StickyCardLayout, VisibilityFilter, format_note_timestamp,
+    CARD_ACCENT_BAR_DIP, CARD_FOOTER_HEIGHT_DIP, CARD_RADIUS_DIP, ManagerHit, NotesViewLayout,
+    RectF, SettingsViewLayout, StickyCardLayout, VisibilityFilter, format_note_timestamp,
 };
+use crate::theme::LOGO_64_BGRA;
 
 const D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899_000Cu32 as i32);
-
-static LOGO_64_BGRA: &[u8] = include_bytes!("../assets/rinotes_logo_64.bgra");
-const _: () = assert!(LOGO_64_BGRA.len() == 64 * 64 * 4);
 
 const BG_CANVAS: D2D1_COLOR_F = rgb(0xF6, 0xF7, 0xF9);
 const BG_SURFACE: D2D1_COLOR_F = rgb(0xFF, 0xFF, 0xFF);
@@ -865,6 +863,12 @@ impl D2dManagerRenderer {
         let more_hit = ManagerHit::CardMore(card.note_id.clone());
         let more_hover = *state.hover == more_hit;
         let more_press = *state.pressed == more_hit;
+        let color_hit = ManagerHit::CardColor(card.note_id.clone());
+        let color_hover = *state.hover == color_hit;
+        let color_press = *state.pressed == color_hit;
+        let vis_hit = ManagerHit::CardToggleVisibility(card.note_id.clone());
+        let vis_hover = *state.hover == vis_hit;
+        let vis_press = *state.pressed == vis_hit;
         let show_more = is_hovered || is_selected || more_hover || more_press;
 
         // Subtle shadow elevation.
@@ -912,31 +916,16 @@ impl D2dManagerRenderer {
         };
         stroke_round_rect(rt, brush, card.rect, CARD_RADIUS_DIP, border_color, border_w);
 
-        // Metadata row below top accent bar.
-        let meta_top = card.rect.top + CARD_ACCENT_BAR_DIP + 5.0;
+        // Top metadata row below accent bar: timestamp at top-right (left of `⋯` when visible).
+        let meta_top = card.rect.top + CARD_ACCENT_BAR_DIP + 4.0;
         let meta_bottom = meta_top + 20.0;
-        let (status_label, dot_color) = match card.visibility {
-            Visibility::Expanded => ("Đang mở", DOT_EXPANDED),
-            Visibility::RolledUp => ("Cuộn gọn", DOT_ROLLED),
-            Visibility::Bubble => ("Ở góc", DOT_BUBBLE),
-            Visibility::Hidden => ("Đang ẩn", DOT_HIDDEN),
-        };
-        fill_circle(rt, brush, card.rect.left + 14.0, (meta_top + meta_bottom) * 0.5, 3.0, dot_color);
-        let status_rc = RectF::new(
-            card.rect.left + 21.0,
-            meta_top,
-            (card.rect.left + 90.0).min(card.more_btn.left - 4.0),
-            meta_bottom,
-        );
-        self.draw_text(rt, brush, status_label, &self.formats.ui_small, status_rc, TEXT_SECONDARY);
-
         let ts_text = format_note_timestamp(card.updated_at, state.now_secs);
         let ts_right = if show_more {
             card.more_btn.left - 6.0
         } else {
             card.rect.right - 12.0
         };
-        let ts_left = status_rc.right.min(ts_right);
+        let ts_left = (card.rect.left + 12.0).min(ts_right);
         if ts_right - ts_left > 24.0 {
             let ts_rc = RectF::new(ts_left, meta_top, ts_right, meta_bottom);
             self.draw_text(rt, brush, &ts_text, &self.formats.ui_small_right, ts_rc, TEXT_MUTED);
@@ -958,11 +947,11 @@ impl D2dManagerRenderer {
             }
         }
 
-        // Title and preview body.
+        // Title and preview body (reserves bottom footer strip).
         let text_left = card.rect.left + 12.0;
         let text_right = (card.rect.right - 12.0).max(text_left);
-        let title_top = meta_bottom + 4.0;
-        let content_bottom = (card.rect.bottom - 10.0).max(title_top);
+        let title_top = meta_bottom + 2.0;
+        let content_bottom = (card.rect.bottom - CARD_FOOTER_HEIGHT_DIP - 4.0).max(title_top);
 
         if card.is_empty_note {
             let empty_rc = RectF::new(text_left, title_top, text_right, content_bottom);
@@ -1001,6 +990,74 @@ impl D2dManagerRenderer {
                 }
             }
         }
+
+        // Bottom footer: status pill at bottom-left, color dot & eye toggle at bottom-right.
+        let footer_top = (card.rect.bottom - CARD_FOOTER_HEIGHT_DIP).max(card.rect.top);
+        let footer_bottom = (card.rect.bottom - 2.0).max(footer_top);
+        let footer_cy = card.color_btn.center_y();
+        let (status_label, dot_color) = match card.visibility {
+            Visibility::Expanded => ("Đang mở", DOT_EXPANDED),
+            Visibility::RolledUp => ("Cuộn gọn", DOT_ROLLED),
+            Visibility::Bubble => ("Bong bóng", DOT_BUBBLE),
+            Visibility::Hidden => ("Đang ẩn", DOT_HIDDEN),
+        };
+        fill_circle(rt, brush, card.rect.left + 14.0, footer_cy, 3.0, dot_color);
+        let status_left = card.rect.left + 21.0;
+        let status_right = (card.color_btn.left - 6.0).max(status_left);
+        if status_right - status_left > 16.0 {
+            let status_rc = RectF::new(status_left, footer_top, status_right, footer_bottom);
+            self.draw_text(rt, brush, status_label, &self.formats.ui_small, status_rc, TEXT_SECONDARY);
+        }
+
+        // Circular pastel Color Dot button.
+        if color_hover || color_press {
+            fill_circle(
+                rt,
+                brush,
+                card.color_btn.center_x(),
+                card.color_btn.center_y(),
+                card.color_btn.width() * 0.5,
+                rgba(0, 0, 0, if color_press { 0.14 } else { 0.08 }),
+            );
+        }
+        fill_circle(
+            rt,
+            brush,
+            card.color_btn.center_x(),
+            card.color_btn.center_y(),
+            7.0,
+            colors.strip,
+        );
+        stroke_circle(
+            rt,
+            brush,
+            card.color_btn.center_x(),
+            card.color_btn.center_y(),
+            7.0,
+            rgba(0x20, 0x21, 0x24, 0.28),
+            1.0,
+        );
+
+        // Direct Eye / Eye-Off visibility toggle button.
+        if vis_hover || vis_press {
+            fill_circle(
+                rt,
+                brush,
+                card.toggle_vis_btn.center_x(),
+                card.toggle_vis_btn.center_y(),
+                card.toggle_vis_btn.width() * 0.5,
+                rgba(0, 0, 0, if vis_press { 0.14 } else { 0.08 }),
+            );
+        }
+        let is_hidden = card.visibility == Visibility::Hidden;
+        self.draw_visibility_icon(
+            rt,
+            brush,
+            card.toggle_vis_btn.center_x(),
+            card.toggle_vis_btn.center_y(),
+            is_hidden,
+            if is_hidden { TEXT_MUTED } else { TEXT_SECONDARY },
+        );
     }
 
     fn draw_empty_state(
@@ -1216,7 +1273,7 @@ impl D2dManagerRenderer {
         self.draw_text(
             rt,
             brush,
-            "Tự ẩn vào góc màn hình khi làm việc; tự hiện lại khi trống",
+            "Tự thu gọn thành bong bóng nổi khi làm việc; tự hiện lại khi trống",
             &self.formats.ui_regular,
             RectF::new(
                 layout.autohide_card_rect.left + 16.0,
