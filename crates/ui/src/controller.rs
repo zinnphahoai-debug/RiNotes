@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rinotes_core::debounce::{DEFAULT_SAVE_DELAY_MS, SaveDebouncer};
 use rinotes_core::geometry::{
-    MonitorRect, cascade_new_note_rect, clamp_rect_to_monitors, default_starter_rect,
+    CASCADE_STEP_DIP, DEFAULT_SCREEN_MARGIN_DIP, MonitorRect, clamp_rect_to_monitors,
 };
 use rinotes_core::model::{Note, NoteId, NoteRect, NotesFile, Visibility};
 use rinotes_core::settings::AppSettings;
@@ -17,6 +17,7 @@ use rinotes_platform::storage::{DataStore, LoadOutcome};
 use rinotes_platform::tray::{TrayIcon, TrayMenuCommand};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, MB_ICONWARNING, MB_OK,
@@ -28,6 +29,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow};
 use crate::note_win::{NoteEventSink, NoteUiEvent, NoteWindow};
+use crate::theme::scale_dip;
 use crate::to_wide_null;
 
 const TRAY_OWNER_CLASS: PCWSTR = w!("RiNotesTrayOwner");
@@ -632,7 +634,18 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
         }
         TrayMenuCommand::Exit => {
             dispatcher.quitting.set(true);
-            dispatcher.queue.borrow_mut().clear();
+            {
+                let mut queue = dispatcher.queue.borrow_mut();
+                let mut state = dispatcher.state.borrow_mut();
+                let now_ms = monotonic_ms(&state);
+                let now_secs = now_unix_secs();
+                let ControllerState {
+                    collection,
+                    debouncer,
+                    ..
+                } = &mut *state;
+                apply_pending_data_events(&mut queue, collection, debouncer, now_secs, now_ms);
+            }
             flush_pending_saves_inner(dispatcher, false);
             // SAFETY: Requests clean exit from the UI thread's `GetMessageW` loop.
             unsafe {
@@ -716,14 +729,84 @@ fn last_visible_note_rect(state: &ControllerState) -> Option<NoteRect> {
         .map(|n| n.rect)
 }
 
+fn system_dpi() -> u32 {
+    // SAFETY: `GetDpiForSystem` takes no pointers.
+    let dpi = unsafe { GetDpiForSystem() };
+    if dpi == 0 { 96 } else { dpi }
+}
+
+/// Applies queued data mutations (`ContentChanged`, `RectChanged`) and discards all other events.
+fn apply_pending_data_events(
+    queue: &mut VecDeque<AppEvent>,
+    collection: &mut NoteCollection,
+    debouncer: &mut SaveDebouncer,
+    now_secs: i64,
+    now_ms: u64,
+) {
+    while let Some(event) = queue.pop_front() {
+        match event {
+            AppEvent::Note(NoteUiEvent::ContentChanged { id, content }) => {
+                if collection.update_content(&id, content, now_secs) {
+                    debouncer.mark_dirty(now_ms);
+                }
+            }
+            AppEvent::Note(NoteUiEvent::RectChanged { id, rect }) => {
+                if collection.update_rect(&id, rect) {
+                    debouncer.mark_dirty(now_ms);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Computes a DPI-scaled starter note rect near the top-right corner of `primary`,
+/// clamped to `primary`'s physical work area.
+fn starter_rect_for_dpi(primary: MonitorRect, settings: &AppSettings, dpi: u32) -> NoteRect {
+    let safe_dpi = if dpi == 0 { 96 } else { dpi };
+    let width = scale_dip(settings.default_width, safe_dpi);
+    let height = scale_dip(settings.default_height, safe_dpi);
+    let margin = scale_dip(DEFAULT_SCREEN_MARGIN_DIP, safe_dpi);
+    let raw = NoteRect {
+        x: primary.right.saturating_sub(width).saturating_sub(margin),
+        y: primary.top.saturating_add(margin),
+        width,
+        height,
+    };
+    clamp_rect_to_monitors(raw, &[primary])
+}
+
+/// Computes a DPI-scaled cascaded note rect offset from `anchor`, clamped to `monitors`.
+fn cascade_rect_for_dpi(
+    anchor: NoteRect,
+    monitors: &[MonitorRect],
+    settings: &AppSettings,
+    dpi: u32,
+) -> NoteRect {
+    let safe_dpi = if dpi == 0 { 96 } else { dpi };
+    let width = scale_dip(settings.default_width, safe_dpi);
+    let height = scale_dip(settings.default_height, safe_dpi);
+    let step = scale_dip(CASCADE_STEP_DIP, safe_dpi);
+    let raw = NoteRect {
+        x: anchor.x.saturating_add(step),
+        y: anchor.y.saturating_add(step),
+        width,
+        height,
+    };
+    clamp_rect_to_monitors(raw, monitors)
+}
+
 fn create_and_show_note(dispatcher: &Rc<Dispatcher>, anchor: Option<NoteRect>) {
     let note = {
         let mut state = dispatcher.state.borrow_mut();
+        let dpi = system_dpi();
         let rect = match anchor {
-            Some(anchor_rect) => cascade_new_note_rect(anchor_rect, &state.monitors, &state.settings),
+            Some(anchor_rect) => {
+                cascade_rect_for_dpi(anchor_rect, &state.monitors, &state.settings, dpi)
+            }
             None => {
                 let primary = primary_monitor_or_fallback(&state.monitors);
-                default_starter_rect(primary, &state.settings)
+                starter_rect_for_dpi(primary, &state.settings, dpi)
             }
         };
         let id = next_note_id(&mut state);
@@ -1162,5 +1245,115 @@ mod tests {
             bottom: 1080,
         };
         assert_eq!(primary_monitor_or_fallback(&[custom]), custom);
+    }
+
+    #[test]
+    fn apply_pending_data_events_preserves_edits_and_discards_other_events() {
+        let mut collection = NoteCollection::default();
+        let settings = AppSettings::default();
+        let initial_rect = NoteRect {
+            x: 10,
+            y: 20,
+            width: 280,
+            height: 260,
+        };
+        let id = "note-1".to_string();
+        collection.create_note(id.clone(), initial_rect, 100, &settings);
+
+        let moved_rect = NoteRect {
+            x: 120,
+            y: 80,
+            width: 320,
+            height: 300,
+        };
+        let mut queue = VecDeque::from([
+            AppEvent::TrayContextMenu,
+            AppEvent::Note(NoteUiEvent::ContentChanged {
+                id: id.clone(),
+                content: "Saved on exit".to_string(),
+            }),
+            AppEvent::Manager(ManagerUiEvent::NewNote),
+            AppEvent::Note(NoteUiEvent::RectChanged {
+                id: id.clone(),
+                rect: moved_rect,
+            }),
+            AppEvent::Note(NoteUiEvent::OpenManager),
+        ]);
+        let mut debouncer = SaveDebouncer::new(DEFAULT_SAVE_DELAY_MS);
+
+        apply_pending_data_events(&mut queue, &mut collection, &mut debouncer, 200, 1000);
+
+        assert!(queue.is_empty());
+        assert!(debouncer.flush_now());
+        let note = collection.get(&id).expect("note should exist");
+        assert_eq!(note.content, "Saved on exit");
+        assert_eq!(note.rect, moved_rect);
+    }
+
+    #[test]
+    fn starter_and_cascade_rects_scale_with_dpi_and_clamp_to_monitor() {
+        let primary = MonitorRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let settings = AppSettings::default();
+
+        let starter_96 = starter_rect_for_dpi(primary, &settings, 96);
+        assert_eq!(
+            starter_96,
+            NoteRect {
+                x: 1920 - 280 - 24,
+                y: 24,
+                width: 280,
+                height: 260,
+            }
+        );
+
+        let starter_144 = starter_rect_for_dpi(primary, &settings, 144);
+        assert_eq!(
+            starter_144,
+            NoteRect {
+                x: 1920 - 420 - 36,
+                y: 36,
+                width: 420,
+                height: 390,
+            }
+        );
+
+        let anchor = NoteRect {
+            x: 100,
+            y: 120,
+            width: 420,
+            height: 390,
+        };
+        let cascaded_144 = cascade_rect_for_dpi(anchor, &[primary], &settings, 144);
+        assert_eq!(
+            cascaded_144,
+            NoteRect {
+                x: 136,
+                y: 156,
+                width: 420,
+                height: 390,
+            }
+        );
+
+        let small = MonitorRect {
+            left: 0,
+            top: 0,
+            right: 360,
+            bottom: 300,
+        };
+        let clamped = starter_rect_for_dpi(small, &settings, 144);
+        assert_eq!(
+            clamped,
+            NoteRect {
+                x: 0,
+                y: 0,
+                width: 360,
+                height: 300,
+            }
+        );
     }
 }

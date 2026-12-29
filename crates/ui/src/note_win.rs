@@ -39,7 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
     WM_NCRBUTTONUP,
     WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WindowFromPoint,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
+    WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -260,6 +261,7 @@ impl NoteWindow {
         let layout = compute_note_layout(client_w, client_h, actual_dpi, rolled_up);
         let editor_style = WS_CHILD
             | WS_CLIPCHILDREN
+            | WS_VSCROLL
             | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(
                 (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
             )
