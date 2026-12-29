@@ -1,0 +1,69 @@
+#![windows_subsystem = "windows"]
+
+use std::process::ExitCode;
+
+use rinotes_platform::instance::{
+    SINGLE_INSTANCE_MUTEX_NAME, SingleInstanceGuard, broadcast_wakeup, wakeup_message_id,
+};
+use rinotes_platform::storage::DataStore;
+use rinotes_ui::controller::AppController;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+use windows::core::{PCWSTR, w};
+
+fn show_error(message: &str) {
+    let mut wide: Vec<u16> = message.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: `wide` is a NUL-terminated UTF-16 buffer alive for the duration of `MessageBoxW`.
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            PCWSTR(wide.as_ptr()),
+            w!("RiNotes"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+fn main() -> ExitCode {
+    // SAFETY: Setting process DPI awareness takes a predefined system handle constant and must
+    // run before creating any windows. Errors are ignored if already set by a manifest.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    let _instance_guard = match SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX_NAME) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            broadcast_wakeup();
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            show_error(&format!("Không thể khởi tạo khóa đơn phiên bản: {err}"));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let store = match DataStore::resolve_default() {
+        Ok(store) => store,
+        Err(err) => {
+            show_error(&format!("Không thể xác định thư mục lưu dữ liệu: {err}"));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let controller = match AppController::start(store, wakeup_message_id()) {
+        Ok(controller) => controller,
+        Err(err) => {
+            show_error(&format!("Không thể khởi động RiNotes: {err}"));
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let exit_code = controller.run_message_loop();
+    controller.flush_pending_saves();
+
+    ExitCode::from((exit_code & 0xFF) as u8)
+}

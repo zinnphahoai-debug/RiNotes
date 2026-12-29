@@ -33,6 +33,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rinotes-app"
+version = "0.1.0"
+dependencies = [
+ "rinotes-core",
+ "rinotes-platform",
+ "rinotes-ui",
+ "windows",
+]
+
+[[package]]
 name = "rinotes-core"
 version = "0.1.0"
 dependencies = [

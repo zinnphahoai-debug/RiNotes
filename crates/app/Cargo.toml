@@ -1,0 +1,18 @@
+[package]
+name = "rinotes-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rinotes"
+path = "src/main.rs"
+
+[dependencies]
+rinotes-core.workspace = true
+rinotes-platform.workspace = true
+rinotes-ui.workspace = true
+windows.workspace = true
+
+[lints]
+workspace = true
