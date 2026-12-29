@@ -2,10 +2,10 @@ use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHPen};
 use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen, CreateSolidBrush,
-    DEFAULT_CHARSET, DEFAULT_PITCH, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, DrawTextW, Ellipse, FF_SWISS, FW_BOLD, FW_NORMAL, FillRect, GetStockObject, HDC,
-    HGDIOBJ, LineTo, MoveToEx, NULL_PEN, OUT_DEFAULT_PRECIS, PS_INSIDEFRAME, PS_SOLID, Polygon,
-    RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DrawTextW, Ellipse, FF_SWISS, FW_BOLD, FW_NORMAL, FillRect,
+    GetStockObject, HDC, HGDIOBJ, LineTo, MoveToEx, NULL_PEN, OUT_DEFAULT_PRECIS, PS_INSIDEFRAME,
+    PS_SOLID, Polygon, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows::core::PCWSTR;
 
@@ -121,6 +121,14 @@ pub fn next_theme(current: &str) -> &'static str {
     match THEME_IDS.iter().position(|t| *t == current) {
         Some(pos) => THEME_IDS[(pos + 1) % THEME_IDS.len()],
         None => THEME_IDS[0],
+    }
+}
+
+/// Extracts the first non-whitespace Unicode character of `content` uppercased, or `"•"` if blank.
+pub fn bubble_initial(content: &str) -> String {
+    match content.chars().find(|ch| !ch.is_whitespace()) {
+        Some(ch) => ch.to_uppercase().collect(),
+        None => "•".to_string(),
     }
 }
 
@@ -518,6 +526,113 @@ pub fn paint_pinned_note(
 
     // Protruding push-pin drawn last so it overlaps the top card border cleanly.
     paint_push_pin(hdc, layout, null_pen, palette);
+}
+
+/// Paints a floating circular pastel chat-bubble note using non-alpha GDI primitives for
+/// halo-free color keying.
+pub fn paint_bubble_note(
+    hdc: HDC,
+    width: i32,
+    height: i32,
+    dpi: u32,
+    content_initial: &str,
+    palette: &PaperPalette,
+    hovered: bool,
+) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+
+    let safe_dpi = if dpi == 0 { 96 } else { dpi };
+    let border_thickness = scale_dip(2, safe_dpi).max(1);
+    let inset = 2.min(width / 4).min(height / 4);
+
+    // SAFETY: `CreateSolidBrush` takes a plain `COLORREF` value; ownership transfers to RAII.
+    let colorkey_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLORKEY_TRANSPARENT) });
+    let client_rc = RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    // SAFETY: `hdc` is a valid drawing DC, `client_rc` is valid on the stack, and
+    // `colorkey_brush.0` is alive for this call.
+    unsafe {
+        let _ = FillRect(hdc, &client_rc, colorkey_brush.0);
+    }
+
+    let bg_color = if hovered {
+        palette.hover_colorref()
+    } else {
+        palette.paper_colorref()
+    };
+    // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
+    let bubble_brush = OwnedHBrush(unsafe { CreateSolidBrush(bg_color) });
+    // SAFETY: See above.
+    let outline_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, border_thickness, COLOR_OUTLINE) });
+    let bubble_rc = RECT {
+        left: inset,
+        top: inset,
+        right: (width - inset).max(inset + 1),
+        bottom: (height - inset).max(inset + 1),
+    };
+    {
+        let _brush_guard = SelectedGdiObject::select(hdc, bubble_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, outline_pen.0.into());
+        // SAFETY: `hdc` is valid with `bubble_brush` and `outline_pen` selected.
+        unsafe {
+            let _ = Ellipse(
+                hdc,
+                bubble_rc.left,
+                bubble_rc.top,
+                bubble_rc.right,
+                bubble_rc.bottom,
+            );
+        }
+    }
+
+    // Centered bold initial character inside the circular bubble.
+    let mut wide: Vec<u16> = content_initial.encode_utf16().collect();
+    if !wide.is_empty() {
+        let font = create_ui_font(safe_dpi, 14, true);
+        let _font_guard = SelectedGdiObject::select(hdc, font.0.into());
+        let mut text_rc = bubble_rc;
+        // SAFETY: `hdc` is valid with `font` selected; `wide` and `text_rc` are valid mutable
+        // stack buffers alive for the duration of `DrawTextW`.
+        unsafe {
+            let _ = SetBkMode(hdc, TRANSPARENT);
+            let _ = SetTextColor(hdc, COLOR_TEXT);
+            let _ = DrawTextW(
+                hdc,
+                &mut wide,
+                &mut text_rc,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+    }
+
+    // Tiny push-pin dot perched at the top-center rim of the bubble.
+    let pin_cx = width / 2;
+    let pin_r = scale_dip(4, safe_dpi).max(3);
+    let pin_border = scale_dip(1, safe_dpi).max(1);
+    // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
+    let pin_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_head_colorref()) });
+    // SAFETY: See above.
+    let pin_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, pin_border, COLOR_OUTLINE) });
+    {
+        let _brush_guard = SelectedGdiObject::select(hdc, pin_brush.0.into());
+        let _pen_guard = SelectedGdiObject::select(hdc, pin_pen.0.into());
+        // SAFETY: `hdc` is valid with `pin_brush` and `pin_pen` selected.
+        unsafe {
+            let _ = Ellipse(
+                hdc,
+                pin_cx - pin_r,
+                0,
+                pin_cx + pin_r + 1,
+                (pin_r * 2 + 1).min(height),
+            );
+        }
+    }
 }
 
 fn paint_folded_corner(
@@ -1020,5 +1135,15 @@ mod tests {
         assert_eq!(next_theme("pastel_pink"), "pastel_white");
         assert_eq!(next_theme("pastel_white"), "pastel_yellow");
         assert_eq!(next_theme("unknown"), "pastel_yellow");
+    }
+
+    #[test]
+    fn bubble_initial_handles_vietnamese_utf8_and_blank_content() {
+        assert_eq!(bubble_initial("Mua sữa"), "M");
+        assert_eq!(bubble_initial("Đi chơi"), "Đ");
+        assert_eq!(bubble_initial("  \n\t đặng văn"), "Đ");
+        assert_eq!(bubble_initial("  ớc mơ"), "Ớ");
+        assert_eq!(bubble_initial(""), "•");
+        assert_eq!(bubble_initial("   \n\t  "), "•");
     }
 }

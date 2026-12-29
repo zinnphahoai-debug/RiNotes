@@ -4,7 +4,7 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use rinotes_core::geometry::ROLLED_UP_HEIGHT_DIP;
+use rinotes_core::geometry::{BUBBLE_SIZE_DIP, ROLLED_UP_HEIGHT_DIP};
 use rinotes_core::model::{Note, NoteId, NoteRect, Visibility};
 use rinotes_core::settings::{MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH};
 use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
@@ -28,26 +28,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, EN_CHANGE, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, GWLP_USERDATA,
     GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
-    HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsWindow,
-    LWA_ALPHA, LWA_COLORKEY, LoadCursorW, MF_SEPARATOR, MF_STRING, MINMAXINFO, MoveWindow,
-    PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WA_INACTIVE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_COMMAND, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
-    WM_NCRBUTTONUP,
-    WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL,
-    WindowFromPoint,
+    HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
+    IDC_HAND, IsWindow, LWA_ALPHA, LWA_COLORKEY, LoadCursorW, MF_SEPARATOR, MF_STRING,
+    MINMAXINFO, MoveWindow, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
+    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_COMMAND, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCMOUSELEAVE,
+    WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT,
+    WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::theme::{
     COLORKEY_TRANSPARENT, HitZone, NoteLayoutMetrics, PaperPalette, SelectedGdiObject,
-    compute_note_layout, create_ui_font, hit_test_note, is_hover_reveal_zone, paint_pinned_note,
-    scale_dip,
+    bubble_initial, compute_note_layout, create_ui_font, hit_test_note, is_hover_reveal_zone,
+    paint_bubble_note, paint_pinned_note, scale_dip,
 };
 use crate::to_wide_null;
 
@@ -66,6 +65,8 @@ const CMD_NEW_NOTE: usize = 1;
 const CMD_TOGGLE_ROLL_UP: usize = 2;
 const CMD_HIDE_NOTE: usize = 3;
 const CMD_OPEN_MANAGER: usize = 4;
+const CMD_EXPAND_BUBBLE: usize = 5;
+const BUBBLE_DRAG_THRESHOLD_PX: i32 = 5;
 
 static RICHEDIT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 static NOTE_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
@@ -81,6 +82,7 @@ pub enum NoteUiEvent {
     Activity { id: NoteId },
     FocusLost { id: NoteId },
     ToggleRollUp { id: NoteId },
+    ExpandFromBubble { id: NoteId },
     HideRequested { id: NoteId },
     NewNoteFrom { id: NoteId },
     OpenManager,
@@ -88,6 +90,15 @@ pub enum NoteUiEvent {
 
 /// Callback sink invoked synchronously on the UI thread for floating note interactions.
 pub type NoteEventSink = Rc<dyn Fn(NoteUiEvent)>;
+
+#[derive(Debug, Clone, Copy)]
+struct BubbleDragState {
+    press_screen_x: i32,
+    press_screen_y: i32,
+    win_x: i32,
+    win_y: i32,
+    moved: bool,
+}
 
 struct NoteInner {
     editor_hwnd: HWND,
@@ -97,9 +108,12 @@ struct NoteInner {
     theme_name: String,
     layout: NoteLayoutMetrics,
     title: String,
+    initial: String,
     show_hover_buttons: bool,
     hovered_zone: HitZone,
     pressed_button: Option<HitZone>,
+    bubble_drag: Option<BubbleDragState>,
+    bubble_hovered: bool,
     tracking_client: bool,
     tracking_nonclient: bool,
     suppress_change: bool,
@@ -164,11 +178,7 @@ impl NoteWindow {
         };
 
         let rolled_up = note.visibility == Visibility::RolledUp;
-        let window_height = if rolled_up {
-            scale_dip(ROLLED_UP_HEIGHT_DIP, initial_dpi)
-        } else {
-            note.rect.height
-        };
+        let (window_w, window_h) = window_size_for_visibility(note.rect, note.visibility, initial_dpi);
 
         let mut ex_style = WS_EX_TOOLWINDOW | WS_EX_LAYERED;
         if note.always_on_top {
@@ -176,7 +186,7 @@ impl NoteWindow {
         }
 
         let initial_layout =
-            compute_note_layout(note.rect.width, window_height, initial_dpi, rolled_up);
+            compute_note_layout(window_w, window_h, initial_dpi, rolled_up);
         let initial_font = create_ui_font(initial_dpi, EDITOR_FONT_PT, false);
         let state = Box::new(NoteWindowState {
             note_id: note.id.clone(),
@@ -189,9 +199,12 @@ impl NoteWindow {
                 theme_name: note.style.theme.clone(),
                 layout: initial_layout,
                 title: derive_title(&note.content, DEFAULT_TITLE_MAX_CHARS),
+                initial: bubble_initial(&note.content),
                 show_hover_buttons: false,
                 hovered_zone: HitZone::None,
                 pressed_button: None,
+                bubble_drag: None,
+                bubble_hovered: false,
                 tracking_client: false,
                 tracking_nonclient: false,
                 suppress_change: true,
@@ -213,8 +226,8 @@ impl NoteWindow {
                 WS_POPUP | WS_CLIPCHILDREN,
                 note.rect.x,
                 note.rect.y,
-                note.rect.width,
-                window_height,
+                window_w,
+                window_h,
                 None,
                 None,
                 Some(hinstance.into()),
@@ -359,8 +372,11 @@ impl NoteWindow {
             inner.suppress_change = false;
         }
 
-        if actual_dpi != initial_dpi && rolled_up {
-            let target_h = scale_dip(ROLLED_UP_HEIGHT_DIP, actual_dpi);
+        if actual_dpi != initial_dpi
+            && matches!(note.visibility, Visibility::RolledUp | Visibility::Bubble)
+        {
+            let (target_w, target_h) =
+                window_size_for_visibility(note.rect, note.visibility, actual_dpi);
             // SAFETY: `hwnd` is a valid window owned by this `NoteWindow`.
             unsafe {
                 let _ = SetWindowPos(
@@ -368,7 +384,7 @@ impl NoteWindow {
                     None,
                     note.rect.x,
                     note.rect.y,
-                    note.rect.width,
+                    target_w,
                     target_h,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
@@ -453,18 +469,14 @@ impl NoteWindow {
     }
 
     pub fn set_rect(&self, rect: NoteRect) {
-        let (dpi, rolled_up) = match window_state(self.hwnd) {
+        let (dpi, visibility) = match window_state(self.hwnd) {
             Some(state) => {
                 let inner = state.inner.borrow();
-                (inner.dpi, inner.visibility == Visibility::RolledUp)
+                (inner.dpi, inner.visibility)
             }
-            None => (96, false),
+            None => (96, Visibility::Expanded),
         };
-        let target_h = if rolled_up {
-            scale_dip(ROLLED_UP_HEIGHT_DIP, dpi)
-        } else {
-            rect.height
-        };
+        let (target_w, target_h) = window_size_for_visibility(rect, visibility, dpi);
         // SAFETY: `self.hwnd` is valid for the lifetime of `self`.
         unsafe {
             let _ = SetWindowPos(
@@ -472,7 +484,7 @@ impl NoteWindow {
                 None,
                 rect.x,
                 rect.y,
-                rect.width,
+                target_w,
                 target_h,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
@@ -483,6 +495,11 @@ impl NoteWindow {
         let Some((dpi, editor_hwnd)) = window_state(self.hwnd).map(|state| {
             let mut inner = state.inner.borrow_mut();
             inner.visibility = visibility;
+            inner.bubble_drag = None;
+            inner.bubble_hovered = false;
+            inner.pressed_button = None;
+            inner.show_hover_buttons = false;
+            inner.hovered_zone = HitZone::None;
             (inner.dpi, inner.editor_hwnd)
         }) else {
             return;
@@ -502,29 +519,28 @@ impl NoteWindow {
             return;
         }
 
-        let rolled_up = visibility == Visibility::RolledUp;
-        let target_h = if rolled_up {
-            scale_dip(ROLLED_UP_HEIGHT_DIP, dpi)
-        } else {
-            rect.height
-        };
+        let (target_w, target_h) = window_size_for_visibility(rect, visibility, dpi);
 
         // SAFETY: `self.hwnd` is valid; updating geometry dispatches `WM_SIZE`, which recomputes
-        // layout and repositions `editor_hwnd`.
+        // layout and repositions `editor_hwnd` when expanded.
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
                 None,
                 rect.x,
                 rect.y,
-                rect.width,
+                target_w,
                 target_h,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
 
         if !editor_hwnd.0.is_null() {
-            let show_cmd = if rolled_up { SW_HIDE } else { SW_SHOW };
+            let show_cmd = if visibility == Visibility::Expanded {
+                SW_SHOW
+            } else {
+                SW_HIDE
+            };
             // SAFETY: `editor_hwnd` is a valid child window of `self.hwnd`.
             unsafe {
                 let _ = ShowWindow(editor_hwnd, show_cmd);
@@ -701,6 +717,27 @@ fn read_editor_text(editor_hwnd: HWND) -> String {
     normalize_to_lf(&String::from_utf16_lossy(&buf[..count]))
 }
 
+fn window_size_for_visibility(rect: NoteRect, visibility: Visibility, dpi: u32) -> (i32, i32) {
+    match visibility {
+        Visibility::Expanded | Visibility::Hidden => (rect.width, rect.height),
+        Visibility::RolledUp => (rect.width, scale_dip(ROLLED_UP_HEIGHT_DIP, dpi)),
+        Visibility::Bubble => {
+            let size = scale_dip(BUBBLE_SIZE_DIP, dpi);
+            (size, size)
+        }
+    }
+}
+
+fn is_point_in_bubble(width: i32, height: i32, x: i32, y: i32) -> bool {
+    if width <= 0 || height <= 0 {
+        return false;
+    }
+    let r = i64::from(width.min(height)) / 2;
+    let dx = i64::from(x) - i64::from(width) / 2;
+    let dy = i64::from(y) - i64::from(height) / 2;
+    dx * dx + dy * dy <= r * r
+}
+
 fn recompute_and_position_editor(hwnd: HWND) {
     let mut client = RECT::default();
     // SAFETY: `hwnd` is a valid window handle and `client` is writable stack storage.
@@ -716,13 +753,14 @@ fn recompute_and_position_editor(hwnd: HWND) {
         let layout = compute_note_layout(client_w, client_h, inner.dpi, rolled_up);
         let ed_rect = layout.editor_rect;
         let editor_hwnd = inner.editor_hwnd;
+        let expanded = inner.visibility == Visibility::Expanded;
         inner.layout = layout;
-        (editor_hwnd, ed_rect, rolled_up)
+        (editor_hwnd, ed_rect, expanded)
     });
 
-    if let Some((editor_hwnd, ed_rect, rolled_up)) = move_target
+    if let Some((editor_hwnd, ed_rect, expanded)) = move_target
         && !editor_hwnd.0.is_null()
-        && !rolled_up
+        && expanded
     {
         // SAFETY: `editor_hwnd` is a valid child window of `hwnd`.
         unsafe {
@@ -862,9 +900,7 @@ fn emit_event(hwnd: HWND, build_event: impl FnOnce(NoteId) -> NoteUiEvent) {
 }
 
 fn show_context_menu(hwnd: HWND) {
-    let Some(rolled_up) =
-        window_state(hwnd).map(|s| s.inner.borrow().visibility == Visibility::RolledUp)
-    else {
+    let Some(visibility) = window_state(hwnd).map(|s| s.inner.borrow().visibility) else {
         return;
     };
 
@@ -874,16 +910,25 @@ fn show_context_menu(hwnd: HWND) {
     };
     let menu = OwnedHMenu::new(raw_menu);
 
-    let toggle_label = if rolled_up {
-        "Mở rộng"
+    if visibility == Visibility::Bubble {
+        if !append_menu_item(menu.get(), CMD_EXPAND_BUBBLE, "Mở rộng ghi chú")
+            || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn hẳn")
+            || !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
+        {
+            return;
+        }
     } else {
-        "Cuộn gọn"
-    };
-    if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
-        || !append_menu_item(menu.get(), CMD_TOGGLE_ROLL_UP, toggle_label)
-        || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn ghi chú")
-    {
-        return;
+        let toggle_label = if visibility == Visibility::RolledUp {
+            "Mở rộng"
+        } else {
+            "Cuộn gọn"
+        };
+        if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
+            || !append_menu_item(menu.get(), CMD_TOGGLE_ROLL_UP, toggle_label)
+            || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn ghi chú")
+        {
+            return;
+        }
     }
     // SAFETY: `menu.get()` is a valid menu handle; `MF_SEPARATOR` ignores the text pointer.
     if unsafe { AppendMenuW(menu.get(), MF_SEPARATOR, 0, PCWSTR::null()) }.is_err() {
@@ -923,6 +968,7 @@ fn show_context_menu(hwnd: HWND) {
     }
 
     match cmd.0 as usize {
+        CMD_EXPAND_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::ExpandFromBubble { id }),
         CMD_NEW_NOTE => emit_event(hwnd, |id| NoteUiEvent::NewNoteFrom { id }),
         CMD_TOGGLE_ROLL_UP => emit_event(hwnd, |id| NoteUiEvent::ToggleRollUp { id }),
         CMD_HIDE_NOTE => emit_event(hwnd, |id| NoteUiEvent::HideRequested { id }),
@@ -955,13 +1001,26 @@ fn paint_double_buffered(hwnd: HWND) {
         (
             inner.layout.clone(),
             inner.title.clone(),
-            inner.visibility == Visibility::RolledUp,
+            inner.initial.clone(),
+            inner.dpi,
+            inner.visibility,
+            inner.bubble_hovered,
             inner.show_hover_buttons,
             inner.hovered_zone,
             PaperPalette::from_theme(&inner.theme_name),
         )
     });
-    let Some((layout, title, rolled_up, show_hover_buttons, hovered_zone, palette)) = snapshot
+    let Some((
+        layout,
+        title,
+        initial,
+        dpi,
+        visibility,
+        bubble_hovered,
+        show_hover_buttons,
+        hovered_zone,
+        palette,
+    )) = snapshot
     else {
         return;
     };
@@ -977,48 +1036,40 @@ fn paint_double_buffered(hwnd: HWND) {
         return;
     }
 
+    let paint_to = |target_dc: HDC| {
+        if visibility == Visibility::Bubble {
+            paint_bubble_note(target_dc, width, height, dpi, &initial, &palette, bubble_hovered);
+        } else {
+            paint_pinned_note(
+                target_dc,
+                &layout,
+                &title,
+                visibility == Visibility::RolledUp,
+                show_hover_buttons,
+                hovered_zone,
+                &palette,
+            );
+        }
+    };
+
     // SAFETY: `hdc` is a valid screen DC from `BeginPaint`; memory DC is owned by `OwnedMemDc`.
     let mem_dc = OwnedMemDc(unsafe { CreateCompatibleDC(Some(hdc)) });
     if mem_dc.0.0.is_null() {
-        paint_pinned_note(
-            hdc,
-            &layout,
-            &title,
-            rolled_up,
-            show_hover_buttons,
-            hovered_zone,
-            &palette,
-        );
+        paint_to(hdc);
         return;
     }
 
     // SAFETY: `hdc` is valid and `width`/`height` are strictly positive.
     let bitmap = OwnedHBitmap(unsafe { CreateCompatibleBitmap(hdc, width, height) });
     if bitmap.0.0.is_null() {
-        paint_pinned_note(
-            hdc,
-            &layout,
-            &title,
-            rolled_up,
-            show_hover_buttons,
-            hovered_zone,
-            &palette,
-        );
+        paint_to(hdc);
         return;
     }
 
     // Drop order ensures `_bmp_guard` restores the previous bitmap before `bitmap` drops,
     // followed by `mem_dc` and `_paint_guard`.
     let _bmp_guard = SelectedGdiObject::select(mem_dc.0, bitmap.0.into());
-    paint_pinned_note(
-        mem_dc.0,
-        &layout,
-        &title,
-        rolled_up,
-        show_hover_buttons,
-        hovered_zone,
-        &palette,
-    );
+    paint_to(mem_dc.0);
     // SAFETY: Both `hdc` and `mem_dc.0` are valid DCs with matching dimensions.
     unsafe {
         let _ = BitBlt(hdc, 0, 0, width, height, Some(mem_dc.0), 0, 0, SRCCOPY);
@@ -1120,16 +1171,46 @@ unsafe extern "system" fn note_wnd_proc(
             if !unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool() {
                 return LRESULT(HTCLIENT as isize);
             }
-            let zone = window_state(hwnd).map_or(HitZone::None, |state| {
+            let ht = window_state(hwnd).map_or(HTTRANSPARENT as isize, |state| {
                 let inner = state.inner.borrow();
-                hit_test_note(
-                    &inner.layout,
-                    pt.x,
-                    pt.y,
-                    inner.visibility == Visibility::RolledUp,
-                )
+                if inner.visibility == Visibility::Bubble {
+                    if is_point_in_bubble(
+                        inner.layout.client_width,
+                        inner.layout.client_height,
+                        pt.x,
+                        pt.y,
+                    ) {
+                        HTCLIENT as isize
+                    } else {
+                        HTTRANSPARENT as isize
+                    }
+                } else {
+                    let zone = hit_test_note(
+                        &inner.layout,
+                        pt.x,
+                        pt.y,
+                        inner.visibility == Visibility::RolledUp,
+                    );
+                    hit_zone_to_ht(zone)
+                }
             });
-            LRESULT(hit_zone_to_ht(zone))
+            LRESULT(ht)
+        }
+        WM_SETCURSOR => {
+            let is_bubble =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().visibility == Visibility::Bubble);
+            if is_bubble && loword(lparam.0 as usize) == HTCLIENT as u16 {
+                // SAFETY: Loads the shared standard hand cursor and applies it during `WM_SETCURSOR`.
+                if let Ok(cursor) = unsafe { LoadCursorW(None, IDC_HAND) } {
+                    // SAFETY: `cursor` is a valid shared system cursor handle.
+                    unsafe {
+                        SetCursor(Some(cursor));
+                    }
+                    return LRESULT(1);
+                }
+            }
+            // SAFETY: Forward cursor handling to default Win32 procedure.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_NCMOUSEMOVE => {
             let (sx, sy) = extract_signed_coords(lparam);
@@ -1143,7 +1224,80 @@ unsafe extern "system" fn note_wnd_proc(
         }
         WM_MOUSEMOVE => {
             let (x, y) = extract_signed_coords(lparam);
-            update_hover_state(hwnd, x, y, false);
+            let is_bubble =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().visibility == Visibility::Bubble);
+            if is_bubble {
+                let active_drag = window_state(hwnd).and_then(|s| s.inner.borrow().bubble_drag);
+                if let Some(drag) = active_drag {
+                    let mut cursor = POINT::default();
+                    // SAFETY: `cursor` is valid writable stack storage.
+                    if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+                        let dx = cursor.x.saturating_sub(drag.press_screen_x);
+                        let dy = cursor.y.saturating_sub(drag.press_screen_y);
+                        if drag.moved
+                            || dx.abs() >= BUBBLE_DRAG_THRESHOLD_PX
+                            || dy.abs() >= BUBBLE_DRAG_THRESHOLD_PX
+                        {
+                            if let Some(state) = window_state(hwnd)
+                                && let Some(d) = state.inner.borrow_mut().bubble_drag.as_mut()
+                            {
+                                d.moved = true;
+                            }
+                            // SAFETY: `hwnd` is a valid top-level window; `RefCell` borrow is dropped.
+                            unsafe {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    None,
+                                    drag.win_x.saturating_add(dx),
+                                    drag.win_y.saturating_add(dy),
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    let hover_update = window_state(hwnd).map(|state| {
+                        let mut inner = state.inner.borrow_mut();
+                        let hovered = is_point_in_bubble(
+                            inner.layout.client_width,
+                            inner.layout.client_height,
+                            x,
+                            y,
+                        );
+                        let changed = inner.bubble_hovered != hovered;
+                        inner.bubble_hovered = hovered;
+                        let need_track = !inner.tracking_client;
+                        if need_track {
+                            inner.tracking_client = true;
+                        }
+                        (changed, need_track)
+                    });
+                    if let Some((changed, need_track)) = hover_update {
+                        if need_track {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            // SAFETY: `tme` is fully initialized with `cbSize` and valid `hwndTrack`.
+                            unsafe {
+                                let _ = TrackMouseEvent(&mut tme);
+                            }
+                        }
+                        if changed {
+                            // SAFETY: `hwnd` is valid; repaint bubble hover highlight cleanly.
+                            unsafe {
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                        }
+                    }
+                }
+            } else {
+                update_hover_state(hwnd, x, y, false);
+            }
             LRESULT(0)
         }
         WM_NCMOUSELEAVE => {
@@ -1151,10 +1305,53 @@ unsafe extern "system" fn note_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
-            handle_mouse_leave(hwnd, false);
+            let is_bubble =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().visibility == Visibility::Bubble);
+            if is_bubble {
+                let changed = window_state(hwnd).is_some_and(|state| {
+                    let mut inner = state.inner.borrow_mut();
+                    inner.tracking_client = false;
+                    std::mem::replace(&mut inner.bubble_hovered, false)
+                });
+                if changed {
+                    // SAFETY: `hwnd` is valid; clear bubble hover fill cleanly.
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+            } else {
+                handle_mouse_leave(hwnd, false);
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
+            let is_bubble =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().visibility == Visibility::Bubble);
+            if is_bubble {
+                let mut cursor = POINT::default();
+                let mut wr = RECT::default();
+                // SAFETY: `cursor` is valid writable stack storage.
+                let got_cursor = unsafe { GetCursorPos(&mut cursor) }.is_ok();
+                // SAFETY: `hwnd` is valid and `wr` is writable stack storage.
+                let got_rect = unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok();
+                if got_cursor && got_rect {
+                    if let Some(state) = window_state(hwnd) {
+                        state.inner.borrow_mut().bubble_drag = Some(BubbleDragState {
+                            press_screen_x: cursor.x,
+                            press_screen_y: cursor.y,
+                            win_x: wr.left,
+                            win_y: wr.top,
+                            moved: false,
+                        });
+                    }
+                    // SAFETY: `hwnd` is valid; captures matching `WM_MOUSEMOVE` / `WM_LBUTTONUP`.
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                }
+                return LRESULT(0);
+            }
+
             let (x, y) = extract_signed_coords(lparam);
             let pressed = window_state(hwnd).and_then(|state| {
                 let mut inner = state.inner.borrow_mut();
@@ -1181,6 +1378,37 @@ unsafe extern "system" fn note_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            let bubble_drag = window_state(hwnd).and_then(|state| {
+                let mut inner = state.inner.borrow_mut();
+                if inner.visibility == Visibility::Bubble {
+                    inner.bubble_drag.take()
+                } else {
+                    None
+                }
+            });
+            if let Some(drag) = bubble_drag {
+                // SAFETY: Releases capture previously acquired in `WM_LBUTTONDOWN`.
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if !drag.moved {
+                    emit_event(hwnd, |id| NoteUiEvent::ExpandFromBubble { id });
+                } else {
+                    let mut rc = RECT::default();
+                    // SAFETY: `hwnd` is valid and `rc` is writable stack storage.
+                    if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                        let rect = NoteRect {
+                            x: rc.left,
+                            y: rc.top,
+                            width: rc.right - rc.left,
+                            height: rc.bottom - rc.top,
+                        };
+                        emit_event(hwnd, |id| NoteUiEvent::RectChanged { id, rect });
+                    }
+                }
+                return LRESULT(0);
+            }
+
             let (x, y) = extract_signed_coords(lparam);
             let action = window_state(hwnd).and_then(|state| {
                 let mut inner = state.inner.borrow_mut();
@@ -1214,7 +1442,9 @@ unsafe extern "system" fn note_wnd_proc(
         }
         WM_CAPTURECHANGED => {
             if let Some(state) = window_state(hwnd) {
-                state.inner.borrow_mut().pressed_button = None;
+                let mut inner = state.inner.borrow_mut();
+                inner.pressed_button = None;
+                inner.bubble_drag = None;
             }
             LRESULT(0)
         }
@@ -1225,12 +1455,13 @@ unsafe extern "system" fn note_wnd_proc(
             let is_drag = unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool()
                 && window_state(hwnd).is_some_and(|state| {
                     let inner = state.inner.borrow();
-                    hit_test_note(
-                        &inner.layout,
-                        pt.x,
-                        pt.y,
-                        inner.visibility == Visibility::RolledUp,
-                    ) == HitZone::Drag
+                    inner.visibility != Visibility::Bubble
+                        && hit_test_note(
+                            &inner.layout,
+                            pt.x,
+                            pt.y,
+                            inner.visibility == Visibility::RolledUp,
+                        ) == HitZone::Drag
                 });
             if is_drag {
                 emit_event(hwnd, |id| NoteUiEvent::ToggleRollUp { id });
@@ -1240,6 +1471,11 @@ unsafe extern "system" fn note_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_LBUTTONDBLCLK => {
+            let is_bubble =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().visibility == Visibility::Bubble);
+            if is_bubble {
+                return LRESULT(0);
+            }
             let (x, y) = extract_signed_coords(lparam);
             let is_drag = window_state(hwnd).is_some_and(|state| {
                 let inner = state.inner.borrow();
@@ -1262,20 +1498,31 @@ unsafe extern "system" fn note_wnd_proc(
         WM_GETMINMAXINFO => {
             let mmi_ptr = lparam.0 as *mut MINMAXINFO;
             if !mmi_ptr.is_null()
-                && let Some((dpi, rolled_up)) = window_state(hwnd).map(|state| {
+                && let Some((dpi, visibility)) = window_state(hwnd).map(|state| {
                     let inner = state.inner.borrow();
-                    (inner.dpi, inner.visibility == Visibility::RolledUp)
+                    (inner.dpi, inner.visibility)
                 })
             {
                 // SAFETY: During `WM_GETMINMAXINFO`, Win32 passes a valid writable `MINMAXINFO`.
                 let mmi = unsafe { &mut *mmi_ptr };
-                mmi.ptMinTrackSize.x = scale_dip(MIN_NOTE_WIDTH, dpi);
-                if rolled_up {
-                    let rolled_h = scale_dip(ROLLED_UP_HEIGHT_DIP, dpi);
-                    mmi.ptMinTrackSize.y = rolled_h;
-                    mmi.ptMaxTrackSize.y = rolled_h;
-                } else {
-                    mmi.ptMinTrackSize.y = scale_dip(MIN_NOTE_HEIGHT, dpi);
+                match visibility {
+                    Visibility::Bubble => {
+                        let size = scale_dip(BUBBLE_SIZE_DIP, dpi);
+                        mmi.ptMinTrackSize.x = size;
+                        mmi.ptMinTrackSize.y = size;
+                        mmi.ptMaxTrackSize.x = size;
+                        mmi.ptMaxTrackSize.y = size;
+                    }
+                    Visibility::RolledUp => {
+                        mmi.ptMinTrackSize.x = scale_dip(MIN_NOTE_WIDTH, dpi);
+                        let rolled_h = scale_dip(ROLLED_UP_HEIGHT_DIP, dpi);
+                        mmi.ptMinTrackSize.y = rolled_h;
+                        mmi.ptMaxTrackSize.y = rolled_h;
+                    }
+                    Visibility::Expanded | Visibility::Hidden => {
+                        mmi.ptMinTrackSize.x = scale_dip(MIN_NOTE_WIDTH, dpi);
+                        mmi.ptMinTrackSize.y = scale_dip(MIN_NOTE_HEIGHT, dpi);
+                    }
                 }
             }
             LRESULT(0)
@@ -1308,8 +1555,11 @@ unsafe extern "system" fn note_wnd_proc(
                 if is_change {
                     let content = read_editor_text(editor_hwnd);
                     let title = derive_title(&content, DEFAULT_TITLE_MAX_CHARS);
+                    let initial = bubble_initial(&content);
                     if let Some(state) = window_state(hwnd) {
-                        state.inner.borrow_mut().title = title;
+                        let mut inner = state.inner.borrow_mut();
+                        inner.title = title;
+                        inner.initial = initial;
                     }
                     if rolled_up {
                         // SAFETY: `hwnd` is valid; repaint title text in rolled-up strip.
@@ -1357,14 +1607,14 @@ unsafe extern "system" fn note_wnd_proc(
                 let mut inner = state.inner.borrow_mut();
                 inner.dpi = new_dpi;
                 let editor_hwnd = inner.editor_hwnd;
-                let rolled_up = inner.visibility == Visibility::RolledUp;
+                let visibility = inner.visibility;
                 let font_handle = new_font.0;
                 // Keep the previous `OwnedHFont` alive until after `WM_SETFONT` replaces it.
                 let old_font = std::mem::replace(&mut inner.editor_font, new_font);
-                (editor_hwnd, font_handle, old_font, rolled_up)
+                (editor_hwnd, font_handle, old_font, visibility)
             });
 
-            if let Some((editor_hwnd, font_handle, _old_font, rolled_up)) = updated {
+            if let Some((editor_hwnd, font_handle, _old_font, visibility)) = updated {
                 if !editor_hwnd.0.is_null() {
                     // SAFETY: `editor_hwnd` is valid and `font_handle` is kept alive by `inner.editor_font`.
                     unsafe {
@@ -1380,11 +1630,19 @@ unsafe extern "system" fn note_wnd_proc(
                 if !suggested_ptr.is_null() {
                     // SAFETY: During `WM_DPICHANGED`, `lparam` points to a valid suggested `RECT`.
                     let suggested = unsafe { &*suggested_ptr };
-                    let target_w = suggested.right - suggested.left;
-                    let target_h = if rolled_up {
-                        scale_dip(ROLLED_UP_HEIGHT_DIP, new_dpi)
-                    } else {
-                        suggested.bottom - suggested.top
+                    let (target_w, target_h) = match visibility {
+                        Visibility::Bubble => {
+                            let size = scale_dip(BUBBLE_SIZE_DIP, new_dpi);
+                            (size, size)
+                        }
+                        Visibility::RolledUp => (
+                            suggested.right - suggested.left,
+                            scale_dip(ROLLED_UP_HEIGHT_DIP, new_dpi),
+                        ),
+                        Visibility::Expanded | Visibility::Hidden => (
+                            suggested.right - suggested.left,
+                            suggested.bottom - suggested.top,
+                        ),
                     };
                     // SAFETY: `hwnd` is a valid window owned by this process.
                     unsafe {

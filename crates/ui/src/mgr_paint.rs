@@ -60,6 +60,7 @@ const SUCCESS_BG: D2D1_COLOR_F = rgb(0xE6, 0xF4, 0xEA);
 const SUCCESS_FG: D2D1_COLOR_F = rgb(0x13, 0x73, 0x33);
 const DOT_EXPANDED: D2D1_COLOR_F = rgb(0x18, 0x80, 0x38);
 const DOT_ROLLED: D2D1_COLOR_F = rgb(0xE3, 0x74, 0x00);
+const DOT_BUBBLE: D2D1_COLOR_F = rgb(0x1A, 0x73, 0xE8);
 const DOT_HIDDEN: D2D1_COLOR_F = rgb(0x80, 0x86, 0x8B);
 
 const ROADMAP_PILLS: [&str; 3] = ["Hình dạng giấy", "Độ trong suốt", "Checklist"];
@@ -825,34 +826,30 @@ impl D2dManagerRenderer {
             self.draw_text(rt, brush, &label, &self.formats.ui_small_center, *rect, fg);
         }
 
-        for (rect, is_hide_all, hit) in [
-            (layout.show_all_btn, false, ManagerHit::ShowAll),
-            (layout.hide_all_btn, true, ManagerHit::HideAll),
-        ] {
-            let hover = *state.hover == hit;
-            let press = *state.pressed == hit;
-            if hover || press {
-                fill_round_rect(
-                    rt,
-                    brush,
-                    rect,
-                    5.0,
-                    if press {
-                        BG_PRESS_NEUTRAL
-                    } else {
-                        BG_HOVER_NEUTRAL
-                    },
-                );
-            }
-            self.draw_visibility_icon(
+        let hit = ManagerHit::ToggleAllVisibility;
+        let hover = *state.hover == hit;
+        let press = *state.pressed == hit;
+        if hover || press {
+            fill_round_rect(
                 rt,
                 brush,
-                rect.center_x(),
-                rect.center_y(),
-                is_hide_all,
-                TEXT_SECONDARY,
+                layout.toggle_all_btn,
+                5.0,
+                if press {
+                    BG_PRESS_NEUTRAL
+                } else {
+                    BG_HOVER_NEUTRAL
+                },
             );
         }
+        self.draw_visibility_icon(
+            rt,
+            brush,
+            layout.toggle_all_btn.center_x(),
+            layout.toggle_all_btn.center_y(),
+            layout.any_visible_notes,
+            TEXT_SECONDARY,
+        );
     }
 
     fn draw_sticky_card(
@@ -921,6 +918,7 @@ impl D2dManagerRenderer {
         let (status_label, dot_color) = match card.visibility {
             Visibility::Expanded => ("Đang mở", DOT_EXPANDED),
             Visibility::RolledUp => ("Cuộn gọn", DOT_ROLLED),
+            Visibility::Bubble => ("Bong bóng", DOT_BUBBLE),
             Visibility::Hidden => ("Đang ẩn", DOT_HIDDEN),
         };
         fill_circle(rt, brush, card.rect.left + 14.0, (meta_top + meta_bottom) * 0.5, 3.0, dot_color);
@@ -1218,7 +1216,7 @@ impl D2dManagerRenderer {
         self.draw_text(
             rt,
             brush,
-            "Tự động ẩn khi không tương tác",
+            "Tự thu gọn thành bong bóng nổi khi không dùng",
             &self.formats.ui_regular,
             RectF::new(
                 layout.autohide_card_rect.left + 16.0,

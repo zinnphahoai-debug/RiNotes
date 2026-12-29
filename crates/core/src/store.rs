@@ -91,18 +91,51 @@ impl NoteCollection {
         true
     }
 
-    /// Updates note geometry. While a note is `RolledUp`, only `x`, `y`, and `width` are updated
-    /// so the stored expanded `height` is preserved.
+    /// Updates note geometry. While a note is `Bubble`, only `x` and `y` are updated so the
+    /// saved expanded `width` and `height` are preserved. While `RolledUp`, only `x`, `y`, and
+    /// `width` are updated so the saved expanded `height` is preserved.
     pub fn update_rect(&mut self, id: &str, rect: NoteRect) -> bool {
         let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
             return false;
         };
         note.rect.x = rect.x;
         note.rect.y = rect.y;
-        note.rect.width = rect.width;
-        if note.visibility != Visibility::RolledUp {
-            note.rect.height = rect.height;
+        match note.visibility {
+            Visibility::Bubble => {}
+            Visibility::RolledUp => {
+                note.rect.width = rect.width;
+            }
+            Visibility::Expanded | Visibility::Hidden => {
+                note.rect.width = rect.width;
+                note.rect.height = rect.height;
+            }
         }
+        true
+    }
+
+    pub fn collapse_to_bubble(&mut self, id: &str) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        match note.visibility {
+            Visibility::Expanded | Visibility::RolledUp => {
+                note.visibility = Visibility::Bubble;
+                note.was_rolled_up = false;
+                true
+            }
+            Visibility::Bubble | Visibility::Hidden => false,
+        }
+    }
+
+    pub fn expand_from_bubble(&mut self, id: &str) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        if note.visibility != Visibility::Bubble {
+            return false;
+        }
+        note.visibility = Visibility::Expanded;
+        note.was_rolled_up = false;
         true
     }
 
@@ -114,7 +147,7 @@ impl NoteCollection {
                 note.was_rolled_up = true;
                 Some(Visibility::RolledUp)
             }
-            Visibility::RolledUp => {
+            Visibility::RolledUp | Visibility::Bubble => {
                 note.visibility = Visibility::Expanded;
                 note.was_rolled_up = false;
                 Some(Visibility::Expanded)
@@ -415,5 +448,58 @@ mod tests {
         assert_eq!(store.get("n1").unwrap().updated_at, 200);
 
         assert!(!store.update_theme("missing", "pastel_pink".into(), 400));
+    }
+
+    #[test]
+    fn collapse_to_bubble_and_expand_preserve_expanded_dimensions() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+
+        store.create_note("exp".into(), sample_rect(10, 20, 300, 260), 10, &settings);
+        store.create_note("rol".into(), sample_rect(30, 40, 320, 280), 10, &settings);
+        store.create_note("hid".into(), sample_rect(50, 60, 280, 240), 10, &settings);
+        assert_eq!(store.toggle_roll_up("rol"), Some(Visibility::RolledUp));
+        assert!(store.hide_note("hid"));
+
+        assert!(store.collapse_to_bubble("exp"));
+        assert!(!store.collapse_to_bubble("exp"));
+        assert_eq!(store.get("exp").unwrap().visibility, Visibility::Bubble);
+        assert!(!store.get("exp").unwrap().was_rolled_up);
+        assert_eq!(store.get("exp").unwrap().rect, sample_rect(10, 20, 300, 260));
+
+        assert!(store.collapse_to_bubble("rol"));
+        assert_eq!(store.get("rol").unwrap().visibility, Visibility::Bubble);
+        assert!(!store.get("rol").unwrap().was_rolled_up);
+        assert_eq!(store.get("rol").unwrap().rect, sample_rect(30, 40, 320, 280));
+
+        assert!(!store.collapse_to_bubble("hid"));
+        assert!(!store.collapse_to_bubble("missing"));
+
+        assert!(store.expand_from_bubble("exp"));
+        assert!(!store.expand_from_bubble("exp"));
+        assert_eq!(store.get("exp").unwrap().visibility, Visibility::Expanded);
+        assert_eq!(store.get("exp").unwrap().rect, sample_rect(10, 20, 300, 260));
+        assert!(!store.expand_from_bubble("hid"));
+        assert!(!store.expand_from_bubble("missing"));
+
+        assert_eq!(store.toggle_roll_up("rol"), Some(Visibility::Expanded));
+        assert_eq!(store.get("rol").unwrap().visibility, Visibility::Expanded);
+        assert!(!store.get("rol").unwrap().was_rolled_up);
+        assert_eq!(store.get("rol").unwrap().rect, sample_rect(30, 40, 320, 280));
+    }
+
+    #[test]
+    fn update_rect_while_bubble_preserves_width_and_height() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+
+        store.create_note("b1".into(), sample_rect(10, 20, 310, 290), 100, &settings);
+        assert!(store.collapse_to_bubble("b1"));
+
+        assert!(store.update_rect("b1", sample_rect(250, 380, 48, 48)));
+        assert_eq!(
+            store.get("b1").unwrap().rect,
+            sample_rect(250, 380, 310, 290)
+        );
     }
 }

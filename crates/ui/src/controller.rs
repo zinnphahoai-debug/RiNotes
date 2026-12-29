@@ -221,7 +221,7 @@ impl AppController {
                 .collection
                 .all()
                 .iter()
-                .filter(|n| n.visibility != Visibility::Hidden)
+                .filter(|n| matches!(n.visibility, Visibility::Expanded | Visibility::RolledUp))
                 .map(|n| n.id.clone())
                 .collect();
             for id in visible_ids {
@@ -415,7 +415,8 @@ fn handle_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
     }
 }
 
-/// Returns visible note IDs (expanded or rolled up) whose idle time meets the auto-hide timeout.
+/// Returns active visible note IDs (expanded or rolled up, excluding bubbles and hidden notes)
+/// whose idle time meets the auto-hide timeout.
 pub(crate) fn collect_expired_visible_ids(
     collection: &NoteCollection,
     tracker: &AutoHideTracker,
@@ -425,7 +426,7 @@ pub(crate) fn collect_expired_visible_ids(
     let visible_ids: Vec<NoteId> = collection
         .all()
         .iter()
-        .filter(|n| n.visibility != Visibility::Hidden)
+        .filter(|n| matches!(n.visibility, Visibility::Expanded | Visibility::RolledUp))
         .map(|n| n.id.clone())
         .collect();
     tracker.collect_expired(
@@ -437,11 +438,9 @@ pub(crate) fn collect_expired_visible_ids(
 }
 
 fn touch_auto_hide_if_visible(state: &mut ControllerState, id: &str, now_ms: u64) {
-    if state
-        .collection
-        .get(id)
-        .is_some_and(|n| n.visibility != Visibility::Hidden)
-    {
+    if state.collection.get(id).is_some_and(|n| {
+        matches!(n.visibility, Visibility::Expanded | Visibility::RolledUp)
+    }) {
         state.auto_hide.touch(id, now_ms);
     }
 }
@@ -542,6 +541,31 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
         }
         NoteUiEvent::ToggleRollUp { id } => {
             toggle_roll_up_note(dispatcher, id);
+        }
+        NoteUiEvent::ExpandFromBubble { id } => {
+            flush_pending_saves_inner(dispatcher, false);
+            let target = {
+                let mut state = dispatcher.state.borrow_mut();
+                if !state.collection.expand_from_bubble(&id) {
+                    return;
+                }
+                let Some(rect) = state.collection.get(&id).map(|n| n.rect) else {
+                    return;
+                };
+                let clamped = clamp_rect_to_monitors(rect, &state.monitors);
+                state.collection.update_rect(&id, clamped);
+                let now = monotonic_ms(&state);
+                state.auto_hide.touch(&id, now);
+                let note_snapshot = state.collection.get(&id).cloned();
+                note_snapshot.map(|n| (n, clamped))
+            };
+            if let Some((note_snapshot, clamped)) = target {
+                save_notes_now(dispatcher);
+                open_or_focus_note_window(dispatcher, &note_snapshot, clamped, true);
+                if is_manager_visible(dispatcher) {
+                    refresh_manager_list(dispatcher);
+                }
+            }
         }
         NoteUiEvent::HideRequested { id } => {
             hide_single_note(dispatcher, id, false);
@@ -675,7 +699,9 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                         .collection
                         .all()
                         .iter()
-                        .filter(|n| n.visibility != Visibility::Hidden)
+                        .filter(|n| {
+                            matches!(n.visibility, Visibility::Expanded | Visibility::RolledUp)
+                        })
                         .map(|n| n.id.clone())
                         .collect();
                     state
@@ -809,23 +835,25 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
     };
     if !expired_ids.is_empty() {
         flush_pending_saves_inner(dispatcher, false);
-        let hidden_ids = {
+        let collapsed = {
             let mut state = dispatcher.state.borrow_mut();
-            let mut hidden = Vec::with_capacity(expired_ids.len());
+            let mut items = Vec::with_capacity(expired_ids.len());
             for id in expired_ids {
-                if state.collection.hide_note(&id) {
-                    hidden.push(id.clone());
+                if state.collection.collapse_to_bubble(&id)
+                    && let Some(rect) = state.collection.get(&id).map(|n| n.rect)
+                {
+                    items.push((id.clone(), rect));
                 }
                 state.auto_hide.remove(&id);
             }
-            hidden
+            items
         };
-        if !hidden_ids.is_empty() {
+        if !collapsed.is_empty() {
             {
                 let state = dispatcher.state.borrow();
-                for id in &hidden_ids {
+                for (id, rect) in &collapsed {
                     if let Some(win) = state.note_windows.get(id) {
-                        win.hide();
+                        win.set_visibility(Visibility::Bubble, *rect);
                     }
                 }
             }
@@ -852,10 +880,12 @@ fn handle_display_changed(dispatcher: &Rc<Dispatcher>) {
             let orig = note.rect;
             let vis = note.visibility;
             let clamped = clamp_rect_to_monitors(orig, &state.monitors);
-            let geometry_changed = if vis == Visibility::RolledUp {
-                clamped.x != orig.x || clamped.y != orig.y || clamped.width != orig.width
-            } else {
-                clamped != orig
+            let geometry_changed = match vis {
+                Visibility::RolledUp => {
+                    clamped.x != orig.x || clamped.y != orig.y || clamped.width != orig.width
+                }
+                Visibility::Bubble => clamped.x != orig.x || clamped.y != orig.y,
+                Visibility::Expanded | Visibility::Hidden => clamped != orig,
             };
             if geometry_changed {
                 state.collection.update_rect(&id, clamped);
@@ -1095,10 +1125,12 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
             let orig = note.rect;
             let vis = note.visibility;
             let clamped = clamp_rect_to_monitors(orig, &state.monitors);
-            let geometry_changed = if vis == Visibility::RolledUp {
-                clamped.x != orig.x || clamped.y != orig.y || clamped.width != orig.width
-            } else {
-                clamped != orig
+            let geometry_changed = match vis {
+                Visibility::RolledUp => {
+                    clamped.x != orig.x || clamped.y != orig.y || clamped.width != orig.width
+                }
+                Visibility::Bubble => clamped.x != orig.x || clamped.y != orig.y,
+                Visibility::Expanded | Visibility::Hidden => clamped != orig,
             };
             if geometry_changed {
                 state.collection.update_rect(&id, clamped);
@@ -1611,12 +1643,15 @@ mod tests {
         collection.create_note("active_exp".into(), rect, 100, &settings);
         collection.create_note("rolled_idle".into(), rect, 100, &settings);
         collection.toggle_roll_up("rolled_idle");
+        collection.create_note("bubble_old".into(), rect, 100, &settings);
+        collection.collapse_to_bubble("bubble_old");
         collection.create_note("hidden_old".into(), rect, 100, &settings);
         collection.hide_note("hidden_old");
 
         let mut tracker = AutoHideTracker::default();
         tracker.touch("idle_exp", 0);
         tracker.touch("rolled_idle", 0);
+        tracker.touch("bubble_old", 0);
         tracker.touch("hidden_old", 0);
         tracker.touch("active_exp", 4 * 60_000);
 

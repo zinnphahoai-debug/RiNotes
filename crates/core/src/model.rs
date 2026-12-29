@@ -86,6 +86,7 @@ pub enum Visibility {
     #[default]
     Expanded,
     RolledUp,
+    Bubble,
     Hidden,
 }
 

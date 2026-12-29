@@ -26,6 +26,7 @@ const HEADER_BTN_SIZE: f32 = 34.0;
 const LOGO_SIZE_DIP: f32 = 24.0;
 const SEARCH_BOX_HEIGHT: f32 = 34.0;
 const FILTER_CHIP_HEIGHT: f32 = 24.0;
+const TOGGLE_ALL_BTN_W: f32 = 28.0;
 const EYE_BTN_SIZE: f32 = 26.0;
 const MORE_BTN_W: f32 = 28.0;
 const MORE_BTN_H: f32 = 22.0;
@@ -115,7 +116,7 @@ impl VisibilityFilter {
         match self {
             Self::All => true,
             Self::Expanded => matches!(visibility, Visibility::Expanded),
-            Self::RolledUp => matches!(visibility, Visibility::RolledUp),
+            Self::RolledUp => matches!(visibility, Visibility::RolledUp | Visibility::Bubble),
             Self::Hidden => matches!(visibility, Visibility::Hidden),
         }
     }
@@ -149,8 +150,8 @@ pub struct NotesViewLayout {
     pub search_clear_btn: Option<RectF>,
     pub filter_strip_rect: RectF,
     pub filter_chips: [(VisibilityFilter, RectF, usize); 4],
-    pub show_all_btn: RectF,
-    pub hide_all_btn: RectF,
+    pub toggle_all_btn: RectF,
+    pub any_visible_notes: bool,
     pub viewport_rect: RectF,
     pub content_height: f32,
     pub max_scroll: f32,
@@ -203,8 +204,7 @@ pub enum ManagerHit {
     OpenSettings,
     BackToNotes,
     FilterChip(VisibilityFilter),
-    ShowAll,
-    HideAll,
+    ToggleAllVisibility,
     ScrollbarTrack,
     ScrollbarThumb,
     CardBody(NoteId),
@@ -222,7 +222,7 @@ pub enum ManagerHit {
     SettingTheme(String),
 }
 
-/// Counts `[All, Expanded, RolledUp, Hidden]` notes from `notes`.
+/// Counts `[All, Expanded, RolledUp | Bubble, Hidden]` notes from `notes`.
 pub fn filter_counts(notes: &[Note]) -> [usize; 4] {
     let mut expanded = 0usize;
     let mut rolled_up = 0usize;
@@ -230,7 +230,7 @@ pub fn filter_counts(notes: &[Note]) -> [usize; 4] {
     for note in notes {
         match note.visibility {
             Visibility::Expanded => expanded += 1,
-            Visibility::RolledUp => rolled_up += 1,
+            Visibility::RolledUp | Visibility::Bubble => rolled_up += 1,
             Visibility::Hidden => hidden += 1,
         }
     }
@@ -441,23 +441,18 @@ pub fn compute_notes_view(
     let filter_top = search_row_rect.bottom;
     let filter_strip_rect = RectF::from_xywh(0.0, filter_top, w, FILTER_HEIGHT_DIP);
     let eye_y = filter_top + (FILTER_HEIGHT_DIP - EYE_BTN_SIZE) * 0.5;
-    let hide_all_btn = RectF::from_xywh(
-        (w - OUTER_PAD_DIP - EYE_BTN_SIZE).max(0.0),
+    let toggle_all_btn = RectF::from_xywh(
+        (w - OUTER_PAD_DIP - TOGGLE_ALL_BTN_W).max(0.0),
         eye_y,
-        EYE_BTN_SIZE,
+        TOGGLE_ALL_BTN_W,
         EYE_BTN_SIZE,
     );
-    let show_all_btn = RectF::from_xywh(
-        (hide_all_btn.left - 4.0 - EYE_BTN_SIZE).max(0.0),
-        eye_y,
-        EYE_BTN_SIZE,
-        EYE_BTN_SIZE,
-    );
+    let any_visible_notes = notes.iter().any(|n| n.visibility != Visibility::Hidden);
 
     let counts = filter_counts(notes);
     let chip_y = filter_top + (FILTER_HEIGHT_DIP - FILTER_CHIP_HEIGHT) * 0.5;
     let chip_gap = 4.0_f32;
-    let chip_max_right = (show_all_btn.left - 8.0).max(OUTER_PAD_DIP);
+    let chip_max_right = (toggle_all_btn.left - 8.0).max(OUTER_PAD_DIP);
     let chip_avail = (chip_max_right - OUTER_PAD_DIP).max(0.0);
     let total_chip_gaps = chip_gap * 3.0;
     let chip_pad = if w >= 380.0 { 18.0 } else { 15.0 };
@@ -566,8 +561,8 @@ pub fn compute_notes_view(
         search_clear_btn,
         filter_strip_rect,
         filter_chips,
-        show_all_btn,
-        hide_all_btn,
+        toggle_all_btn,
+        any_visible_notes,
         viewport_rect,
         content_height,
         max_scroll,
@@ -782,11 +777,8 @@ pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
             return ManagerHit::FilterChip(*filter);
         }
     }
-    if layout.show_all_btn.contains(x, y) {
-        return ManagerHit::ShowAll;
-    }
-    if layout.hide_all_btn.contains(x, y) {
-        return ManagerHit::HideAll;
+    if layout.toggle_all_btn.contains(x, y) {
+        return ManagerHit::ToggleAllVisibility;
     }
 
     if let Some(thumb) = layout.scrollbar_thumb
@@ -916,11 +908,22 @@ mod tests {
                 "pastel_blue",
             ),
             make_note("n3", "Ghi chú ba", Visibility::Hidden, "pastel_mint"),
+            make_note("n4", "Ghi chú bốn", Visibility::Bubble, "pastel_pink"),
         ];
 
         let layout = compute_notes_view(340.0, 500.0, &notes, VisibilityFilter::All, true, 0.0);
-        assert_eq!(layout.cards.len(), 3);
-        assert_eq!(filter_counts(&notes), [3, 1, 1, 1]);
+        assert_eq!(layout.cards.len(), 4);
+        assert_eq!(filter_counts(&notes), [4, 1, 2, 1]);
+        assert!(layout.any_visible_notes);
+        assert!(VisibilityFilter::RolledUp.matches(Visibility::Bubble));
+        assert!(VisibilityFilter::RolledUp.matches(Visibility::RolledUp));
+        assert!(!VisibilityFilter::Expanded.matches(Visibility::Bubble));
+        assert!(!VisibilityFilter::Hidden.matches(Visibility::Bubble));
+
+        let hidden_only = vec![make_note("h1", "Ẩn", Visibility::Hidden, "pastel_white")];
+        let hidden_layout =
+            compute_notes_view(340.0, 500.0, &hidden_only, VisibilityFilter::All, false, 0.0);
+        assert!(!hidden_layout.any_visible_notes);
 
         // Header elements fit without overlap.
         assert!(layout.new_note_btn.right < layout.logo_rect.left);
@@ -928,12 +931,12 @@ mod tests {
         assert!(layout.brand_rect.right < layout.settings_btn.left);
         assert!(layout.search_clear_btn.is_some());
 
-        // All 4 filter chips + eye buttons have positive width and never overlap.
+        // All 4 filter chips + single toggle-all eye button have positive width and never overlap.
         for (i, (filter, rect, _)) in layout.filter_chips.iter().enumerate() {
             assert!(rect.width() >= 36.0, "chip {filter:?} too narrow: {rect:?}");
             assert!(
-                rect.right <= layout.show_all_btn.left,
-                "chip {filter:?} overlaps show_all_btn"
+                rect.right <= layout.toggle_all_btn.left,
+                "chip {filter:?} overlaps toggle_all_btn"
             );
             if i + 1 < layout.filter_chips.len() {
                 assert!(
@@ -942,9 +945,16 @@ mod tests {
                 );
             }
         }
-        assert!(layout.show_all_btn.width() > 0.0);
-        assert!(layout.hide_all_btn.width() > 0.0);
-        assert!(layout.show_all_btn.right <= layout.hide_all_btn.left);
+        assert!((layout.toggle_all_btn.width() - 28.0).abs() < 0.01);
+        assert!((layout.toggle_all_btn.height() - 26.0).abs() < 0.01);
+        assert_eq!(
+            hit_test_notes(
+                &layout,
+                layout.toggle_all_btn.center_x(),
+                layout.toggle_all_btn.center_y()
+            ),
+            ManagerHit::ToggleAllVisibility
+        );
 
         // Single-column stacking from top to bottom.
         for pair in layout.cards.windows(2) {

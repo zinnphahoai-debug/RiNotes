@@ -2,6 +2,7 @@ use crate::model::NoteRect;
 use crate::settings::{AppSettings, MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH};
 
 pub const ROLLED_UP_HEIGHT_DIP: i32 = 46;
+pub const BUBBLE_SIZE_DIP: i32 = 48;
 pub const CASCADE_STEP_DIP: i32 = 24;
 pub const DEFAULT_SCREEN_MARGIN_DIP: i32 = 24;
 

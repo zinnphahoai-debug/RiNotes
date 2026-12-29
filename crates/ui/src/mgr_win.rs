@@ -1093,11 +1093,20 @@ fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
     if append_menu_item(menu.get(), CMD_OPEN, "Mở / Đưa lên trước", false).is_none() {
         return;
     }
-    if visibility != Visibility::Hidden
-        && (append_menu_item(menu.get(), CMD_ROLL_UP, roll_label, false).is_none()
-            || append_menu_item(menu.get(), CMD_HIDE, "Ẩn ghi chú", false).is_none())
-    {
-        return;
+    match visibility {
+        Visibility::Bubble => {
+            if append_menu_item(menu.get(), CMD_HIDE, "Ẩn hẳn", false).is_none() {
+                return;
+            }
+        }
+        Visibility::Expanded | Visibility::RolledUp => {
+            if append_menu_item(menu.get(), CMD_ROLL_UP, roll_label, false).is_none()
+                || append_menu_item(menu.get(), CMD_HIDE, "Ẩn ghi chú", false).is_none()
+            {
+                return;
+            }
+        }
+        Visibility::Hidden => {}
     }
     if append_menu_separator(menu.get()).is_none() {
         return;
@@ -1206,8 +1215,21 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
             }
             invalidate(hwnd);
         }
-        ManagerHit::ShowAll => emit_event(hwnd, ManagerUiEvent::ShowAll),
-        ManagerHit::HideAll => emit_event(hwnd, ManagerUiEvent::HideAll),
+        ManagerHit::ToggleAllVisibility => {
+            let any_visible = window_state(hwnd).is_some_and(|s| {
+                s.inner
+                    .borrow()
+                    .notes
+                    .iter()
+                    .any(|n| n.visibility != Visibility::Hidden)
+            });
+            let event = if any_visible {
+                ManagerUiEvent::HideAll
+            } else {
+                ManagerUiEvent::ShowAll
+            };
+            emit_event(hwnd, event);
+        }
         ManagerHit::CardMore(id) => {
             let anchor = compute_current_notes_layout(hwnd).and_then(|layout| {
                 layout
@@ -1767,8 +1789,7 @@ unsafe extern "system" fn manager_wnd_proc(
                     | ManagerHit::OpenSettings
                     | ManagerHit::BackToNotes
                     | ManagerHit::FilterChip(_)
-                    | ManagerHit::ShowAll
-                    | ManagerHit::HideAll
+                    | ManagerHit::ToggleAllVisibility
                     | ManagerHit::ScrollbarThumb
                     | ManagerHit::CardBody(_)
                     | ManagerHit::CardMore(_)
