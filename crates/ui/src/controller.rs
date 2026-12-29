@@ -29,7 +29,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow};
 use crate::note_win::{NoteEventSink, NoteUiEvent, NoteWindow};
-use crate::theme::{next_theme, scale_dip};
+use crate::theme::scale_dip;
 use crate::to_wide_null;
 
 const TRAY_OWNER_CLASS: PCWSTR = w!("RiNotesTrayOwner");
@@ -494,13 +494,8 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             };
             create_and_show_note(dispatcher, anchor);
         }
-        ManagerUiEvent::CreateNoteWithContent(content) => {
-            flush_pending_saves_inner(dispatcher, false);
-            let anchor = {
-                let state = dispatcher.state.borrow();
-                last_visible_note_rect(&state)
-            };
-            create_and_show_note_with_content(dispatcher, anchor, Some(content));
+        ManagerUiEvent::RollUpNote(id) => {
+            handle_note_event(dispatcher, NoteUiEvent::ToggleRollUp { id });
         }
         ManagerUiEvent::OpenNote(id) => {
             flush_pending_saves_inner(dispatcher, false);
@@ -572,24 +567,18 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 None => {}
             }
         }
-        ManagerUiEvent::CycleNoteTheme(id) => {
+        ManagerUiEvent::SetNoteTheme(id, theme) => {
             flush_pending_saves_inner(dispatcher, false);
-            let next = {
-                let mut state = dispatcher.state.borrow_mut();
-                let Some(current) = state.collection.get(&id).map(|n| n.style.theme.clone()) else {
-                    return;
-                };
-                let next = next_theme(&current);
-                let updated = state
-                    .collection
-                    .update_theme(&id, next.to_string(), now_unix_secs());
-                updated.then_some(next)
-            };
-            if let Some(next_theme_id) = next {
+            let updated = dispatcher
+                .state
+                .borrow_mut()
+                .collection
+                .update_theme(&id, theme.clone(), now_unix_secs());
+            if updated {
                 {
                     let state = dispatcher.state.borrow();
                     if let Some(win) = state.note_windows.get(&id) {
-                        win.set_theme(next_theme_id);
+                        win.set_theme(&theme);
                     }
                 }
                 save_notes_now(dispatcher);
@@ -626,6 +615,9 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 let state = dispatcher.state.borrow();
                 if let Some(manager) = &state.manager {
                     manager.sync_settings(&validated);
+                    if save_err.is_none() {
+                        manager.notify_settings_saved();
+                    }
                 }
             }
             if let Some(err) = save_err {

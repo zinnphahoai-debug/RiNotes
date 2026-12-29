@@ -3,17 +3,19 @@ use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use rinotes_core::model::{Note, NoteId};
+use rinotes_core::model::{Note, NoteId, Visibility};
+use rinotes_core::settings::{AppSettings, MAX_AUTO_HIDE_MINUTES, MIN_AUTO_HIDE_MINUTES};
 use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
-use rinotes_core::settings::AppSettings;
 use rinotes_platform::monitors::enumerate_monitor_work_areas;
-use rinotes_platform::raii::{OwnedHBrush, OwnedHFont};
+use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHIcon, OwnedHMenu};
+use rinotes_platform::tray::load_app_icon;
 use windows::Win32::Foundation::{COLORREF, E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, EndPaint, HBRUSH, HDC, InvalidateRect, OPAQUE, PAINTSTRUCT,
-    ScreenToClient, SetBkColor, SetBkMode, SetTextColor,
+    BeginPaint, ClientToScreen, CreateSolidBrush, EndPaint, HBRUSH, HDC, InvalidateRect, OPAQUE,
+    PAINTSTRUCT, ScreenToClient, SetBkColor, SetBkMode, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -23,24 +25,27 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, EN_CHANGE,
-    EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, HMENU, HTCLIENT, IDC_ARROW, IDC_HAND,
-    IDC_IBEAM, IDYES, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, MB_DEFBUTTON2,
-    MB_ICONWARNING, MB_YESNO, MINMAXINFO, MessageBoxW, MoveWindow, PostMessageW, RegisterClassExW,
+    AppendMenuW, CREATESTRUCTW, CS_DBLCLKS, CallWindowProcW, CreatePopupMenu, CreateWindowExW,
+    DefWindowProcW, DestroyWindow, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
+    GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowTextLengthW, GetWindowTextW, HMENU, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    IDC_HAND, IDC_IBEAM, IDYES, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
+    MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    MINMAXINFO, MessageBoxW, MoveWindow, PostMessageW, RegisterClassExW, SM_CXICON, SM_CXSMICON,
     SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor,
     SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR,
-    WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::mgr_layout::{
-    LayoutMode, ManagerHit, ManagerTab, NotesViewLayout, RectF, SettingsViewLayout,
-    VisibilityFilter, compute_notes_view, compute_settings_view, hit_test_notes, hit_test_settings,
+    ManagerHit, ManagerTab, NotesViewLayout, RectF, SettingsViewLayout, VisibilityFilter,
+    compute_notes_view, compute_settings_view, hit_test_notes, hit_test_settings,
 };
 use crate::mgr_paint::{D2dManagerRenderer, NotesRenderState, SettingsRenderState};
 use crate::theme::{create_ui_font, rgb_colorref, scale_dip};
@@ -50,20 +55,18 @@ const MANAGER_WINDOW_CLASS: PCWSTR = w!("RiNotesManagerWindow");
 const EDIT_FONT_PT: i32 = 9;
 const EDIT_HEIGHT_DIP: f32 = 20.0;
 
-const INITIAL_WIDTH_DIP: i32 = 580;
-const INITIAL_HEIGHT_DIP: i32 = 680;
-const MIN_WIDTH_DIP: i32 = 400;
+const INITIAL_WIDTH_DIP: i32 = 400;
+const INITIAL_HEIGHT_DIP: i32 = 640;
+const MIN_WIDTH_DIP: i32 = 340;
 const MIN_HEIGHT_DIP: i32 = 500;
 
 const SETTING_DIM_STEP: i32 = 20;
 const SCROLL_STEP_DIP: f32 = 48.0;
 
 const ID_SEARCH_EDIT: usize = 201;
-const ID_QUICK_EDIT: usize = 202;
 
-const WM_APP_QUICK_SUBMIT: u32 = WM_APP + 10;
 const WM_APP_FOCUS_SEARCH: u32 = WM_APP + 11;
-const WM_APP_FOCUS_QUICK: u32 = WM_APP + 12;
+const WM_APP_NEW_NOTE: u32 = WM_APP + 12;
 const SAVED_BADGE_TIMER_ID: usize = 10;
 const SAVED_BADGE_DURATION_MS: u32 = 2000;
 
@@ -72,8 +75,26 @@ const DWMWA_CAPTION_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(35);
 const DWMWA_TEXT_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(36);
 const COLOR_WHITE: COLORREF = COLORREF(0x00FF_FFFF);
 const COLOR_CAPTION_TEXT: COLORREF = COLORREF(0x0024_2120); // #202124
-const COLOR_SEARCH_BG: COLORREF = rgb_colorref(0xF1, 0xF3, 0xF4);
+const COLOR_SEARCH_BG: COLORREF = rgb_colorref(0xF1, 0xF3, 0xF5);
 const COLOR_TEXT_PRIMARY: COLORREF = rgb_colorref(0x20, 0x21, 0x24);
+
+const CMD_OPEN: usize = 1;
+const CMD_ROLL_UP: usize = 2;
+const CMD_HIDE: usize = 3;
+const CMD_THEME_YELLOW: usize = 10;
+const CMD_THEME_BLUE: usize = 11;
+const CMD_THEME_MINT: usize = 12;
+const CMD_THEME_PINK: usize = 13;
+const CMD_THEME_WHITE: usize = 14;
+const CMD_DELETE: usize = 20;
+
+const THEME_MENU_ITEMS: [(usize, &str, &str); 5] = [
+    (CMD_THEME_YELLOW, "pastel_yellow", "Màu Vàng kem"),
+    (CMD_THEME_BLUE, "pastel_blue", "Màu Xanh dương"),
+    (CMD_THEME_MINT, "pastel_mint", "Màu Xanh mint"),
+    (CMD_THEME_PINK, "pastel_pink", "Màu Hồng pastel"),
+    (CMD_THEME_WHITE, "pastel_white", "Màu Trắng"),
+];
 
 static MANAGER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -82,10 +103,10 @@ static MANAGER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 pub enum ManagerUiEvent {
     SearchChanged(String),
     NewNote,
-    CreateNoteWithContent(String),
     OpenNote(NoteId),
+    RollUpNote(NoteId),
     ToggleNoteVisibility(NoteId),
-    CycleNoteTheme(NoteId),
+    SetNoteTheme(NoteId, String),
     DeleteNote(NoteId),
     ShowAll,
     HideAll,
@@ -95,37 +116,28 @@ pub enum ManagerUiEvent {
 /// Callback sink invoked synchronously on the UI thread for manager window actions.
 pub type ManagerEventSink = Rc<dyn Fn(ManagerUiEvent)>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EditKind {
-    Search,
-    Quick,
-}
-
 struct EditSubclassState {
     original_proc: WNDPROC,
     parent: HWND,
-    kind: EditKind,
 }
 
 struct ManagerInner {
     renderer: D2dManagerRenderer,
     search_edit: HWND,
-    quick_edit: HWND,
     edit_font: OwnedHFont,
     white_brush: OwnedHBrush,
     search_bg_brush: OwnedHBrush,
     dpi: u32,
     tab: ManagerTab,
     filter: VisibilityFilter,
-    layout_mode: LayoutMode,
-    scroll_y: f32,
+    notes_scroll_y: f32,
+    settings_scroll_y: f32,
     notes: Vec<Note>,
+    selected_note_id: Option<NoteId>,
     settings: AppSettings,
     data_dir: String,
     search_focused: bool,
     has_search_text: bool,
-    quick_focused: bool,
-    has_quick_text: bool,
     hovered: ManagerHit,
     pressed: ManagerHit,
     dragging_scrollbar: bool,
@@ -158,9 +170,12 @@ impl Drop for PaintGuard<'_> {
     }
 }
 
-/// Dedicated Google Keep–inspired Direct2D Manager & Settings window.
+/// Dedicated Windows Sticky Notes–style Direct2D Manager & Settings window.
 pub struct ManagerWindow {
     hwnd: HWND,
+    // Keep icons alive strictly longer than `hwnd` (dropped after `DestroyWindow`).
+    _big_icon: OwnedHIcon,
+    _small_icon: OwnedHIcon,
     _not_send_sync: PhantomData<Rc<()>>,
 }
 
@@ -173,6 +188,13 @@ impl ManagerWindow {
     ) -> windows::core::Result<Self> {
         ensure_manager_class_registered()?;
         let renderer = D2dManagerRenderer::new()?;
+
+        // SAFETY: `GetSystemMetrics` takes an integer metric constant and reads system state only.
+        let big_icon_px = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
+        // SAFETY: `GetSystemMetrics` takes an integer metric constant and reads system state only.
+        let small_icon_px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        let big_icon = load_app_icon(big_icon_px)?;
+        let small_icon = load_app_icon(small_icon_px)?;
 
         // SAFETY: Passing `None` returns the current process executable module handle.
         let hinstance = unsafe { GetModuleHandleW(None)? };
@@ -193,22 +215,20 @@ impl ManagerWindow {
             inner: RefCell::new(ManagerInner {
                 renderer,
                 search_edit: HWND::default(),
-                quick_edit: HWND::default(),
                 edit_font,
                 white_brush,
                 search_bg_brush,
                 dpi: initial_dpi,
                 tab: ManagerTab::Notes,
                 filter: VisibilityFilter::All,
-                layout_mode: LayoutMode::Grid,
-                scroll_y: 0.0,
+                notes_scroll_y: 0.0,
+                settings_scroll_y: 0.0,
                 notes: Vec::new(),
+                selected_note_id: None,
                 settings: validated_settings,
                 data_dir,
                 search_focused: false,
                 has_search_text: false,
-                quick_focused: false,
-                has_quick_text: false,
                 hovered: ManagerHit::None,
                 pressed: ManagerHit::None,
                 dragging_scrollbar: false,
@@ -254,10 +274,26 @@ impl ManagerWindow {
         };
 
         apply_dwm_titlebar_style(hwnd);
+        // SAFETY: `hwnd` is valid; `big_icon` and `small_icon` are stored on the returned
+        // `ManagerWindow` and remain alive until after `DestroyWindow` finishes in `Drop`.
+        unsafe {
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(big_icon.get().0 as isize)),
+            );
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(small_icon.get().0 as isize)),
+            );
+        }
 
         let actual_dpi = window_dpi(hwnd, initial_dpi);
-        let (search_edit, quick_edit) = match create_child_edits(hwnd, hinstance.into()) {
-            Ok(pair) => pair,
+        let search_edit = match create_borderless_search_edit(hwnd, hinstance.into()) {
+            Ok(edit) => edit,
             Err(err) => {
                 // SAFETY: Destroying `hwnd` invokes `WM_NCDESTROY`, which frees state.
                 unsafe {
@@ -274,12 +310,11 @@ impl ManagerWindow {
                 inner.edit_font = create_ui_font(actual_dpi, EDIT_FONT_PT, false);
             }
             inner.search_edit = search_edit;
-            inner.quick_edit = quick_edit;
             inner.edit_font.0
         });
 
         if let Some(font) = hfont {
-            apply_font_to_edits(search_edit, quick_edit, font);
+            apply_font_to_edit(search_edit, font);
         }
 
         if actual_dpi != initial_dpi {
@@ -300,10 +335,12 @@ impl ManagerWindow {
             }
         }
 
-        sync_child_edits(hwnd);
+        sync_search_edit(hwnd);
 
         Ok(Self {
             hwnd,
+            _big_icon: big_icon,
+            _small_icon: small_icon,
             _not_send_sync: PhantomData,
         })
     }
@@ -338,20 +375,24 @@ impl ManagerWindow {
         if let Some(state) = window_state(self.hwnd) {
             let mut inner = state.inner.borrow_mut();
             inner.notes = cloned;
+            if let Some(sel) = &inner.selected_note_id
+                && !inner.notes.iter().any(|n| &n.id == sel)
+            {
+                inner.selected_note_id = None;
+            }
             if let Some((w, h)) = client_dip {
                 let layout = compute_notes_view(
                     w,
                     h,
                     &inner.notes,
                     inner.filter,
-                    inner.layout_mode,
                     inner.has_search_text,
-                    inner.scroll_y,
+                    inner.notes_scroll_y,
                 );
-                inner.scroll_y = layout.scroll_y;
+                inner.notes_scroll_y = layout.scroll_y;
             }
         }
-        sync_child_edits(self.hwnd);
+        sync_search_edit(self.hwnd);
         invalidate(self.hwnd);
     }
 
@@ -363,6 +404,27 @@ impl ManagerWindow {
         invalidate(self.hwnd);
     }
 
+    /// Displays the `"Đã lưu ✓"` badge in the Settings header for 2 seconds after persistence succeeds.
+    pub fn notify_settings_saved(&self) {
+        let repaint = window_state(self.hwnd).is_some_and(|state| {
+            let mut inner = state.inner.borrow_mut();
+            inner.show_saved_badge = true;
+            inner.tab == ManagerTab::Settings
+        });
+        // SAFETY: `self.hwnd` is valid; arms/resets the 2-second saved badge timer.
+        unsafe {
+            let _ = SetTimer(
+                Some(self.hwnd),
+                SAVED_BADGE_TIMER_ID,
+                SAVED_BADGE_DURATION_MS,
+                None,
+            );
+        }
+        if repaint {
+            invalidate(self.hwnd);
+        }
+    }
+
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
@@ -371,6 +433,7 @@ impl ManagerWindow {
 impl Drop for ManagerWindow {
     fn drop(&mut self) {
         // SAFETY: Checking `IsWindow` prevents double-destroy; `WM_NCDESTROY` frees state.
+        // `_big_icon` and `_small_icon` drop strictly after `hwnd` is destroyed.
         unsafe {
             if !self.hwnd.0.is_null() && IsWindow(Some(self.hwnd)).as_bool() {
                 let _ = DestroyWindow(self.hwnd);
@@ -395,10 +458,7 @@ pub(crate) const fn should_show_edit(tab: ManagerTab, focused: bool, has_text: b
 
 pub(crate) fn hovered_card_id(hit: &ManagerHit) -> Option<&str> {
     match hit {
-        ManagerHit::CardBody(id)
-        | ManagerHit::CardColor(id)
-        | ManagerHit::CardToggleVisibility(id)
-        | ManagerHit::CardDelete(id) => Some(id.as_str()),
+        ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => Some(id.as_str()),
         _ => None,
     }
 }
@@ -418,6 +478,23 @@ pub(crate) fn adjust_setting_dimension(current: i32, delta: i32, is_width: bool)
     }
 }
 
+/// Adjusts auto-hide timeout minutes (`±1` below `15` min, `±5` at or above `15` min),
+/// clamping cleanly to `MIN_AUTO_HIDE_MINUTES..=MAX_AUTO_HIDE_MINUTES`.
+pub(crate) fn adjust_auto_hide_minutes(current: u32, is_plus: bool) -> u32 {
+    let next = if is_plus {
+        if current < 15 {
+            current.saturating_add(1)
+        } else {
+            current.saturating_add(5)
+        }
+    } else if current <= 15 {
+        current.saturating_sub(1)
+    } else {
+        current.saturating_sub(5)
+    };
+    next.clamp(MIN_AUTO_HIDE_MINUTES, MAX_AUTO_HIDE_MINUTES)
+}
+
 pub(crate) fn scrollbar_scroll_from_thumb_top(
     desired_thumb_top: f32,
     track: RectF,
@@ -430,6 +507,13 @@ pub(crate) fn scrollbar_scroll_from_thumb_top(
     }
     let ratio = ((desired_thumb_top - track.top) / scrollable).clamp(0.0, 1.0);
     ratio * max_scroll
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 fn system_dpi() -> u32 {
@@ -498,6 +582,7 @@ fn ensure_manager_class_registered() -> windows::core::Result<()> {
 
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(manager_wnd_proc),
             hInstance: hinstance.into(),
             hCursor: cursor,
@@ -520,14 +605,12 @@ fn ensure_manager_class_registered() -> windows::core::Result<()> {
     }
 }
 
-fn create_borderless_edit(
+fn create_borderless_search_edit(
     parent: HWND,
     hinstance: windows::Win32::Foundation::HINSTANCE,
-    id: usize,
-    kind: EditKind,
 ) -> windows::core::Result<HWND> {
-    // SAFETY: `parent` is a valid parent window, `EDIT` is a standard Win32 class, and `id` is
-    // unique within `parent`. No `WS_BORDER` or `WS_EX_CLIENTEDGE` for a flat pill look.
+    // SAFETY: `parent` is a valid parent window, `EDIT` is a standard Win32 class, and
+    // `ID_SEARCH_EDIT` is unique within `parent`. No `WS_BORDER` for a crisp flat search box.
     let edit = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -539,7 +622,7 @@ fn create_borderless_edit(
             10,
             10,
             Some(parent),
-            Some(HMENU(id as *mut c_void)),
+            Some(HMENU(ID_SEARCH_EDIT as *mut c_void)),
             Some(hinstance),
             None,
         )?
@@ -561,7 +644,6 @@ fn create_borderless_edit(
         let state = Box::new(EditSubclassState {
             original_proc,
             parent,
-            kind,
         });
         SetWindowLongPtrW(edit, GWLP_USERDATA, Box::into_raw(state) as isize);
         SetWindowLongPtrW(
@@ -574,25 +656,7 @@ fn create_borderless_edit(
     Ok(edit)
 }
 
-fn create_child_edits(
-    parent: HWND,
-    hinstance: windows::Win32::Foundation::HINSTANCE,
-) -> windows::core::Result<(HWND, HWND)> {
-    let search_edit = create_borderless_edit(parent, hinstance, ID_SEARCH_EDIT, EditKind::Search)?;
-    let quick_edit = match create_borderless_edit(parent, hinstance, ID_QUICK_EDIT, EditKind::Quick) {
-        Ok(hwnd) => hwnd,
-        Err(err) => {
-            // SAFETY: Destroys `search_edit`, triggering `WM_NCDESTROY` to free its subclass state.
-            unsafe {
-                let _ = DestroyWindow(search_edit);
-            }
-            return Err(err);
-        }
-    };
-    Ok((search_edit, quick_edit))
-}
-
-/// Subclassed window procedure for the borderless `search_edit` and `quick_edit` controls.
+/// Subclassed window procedure for the borderless `search_edit` control.
 ///
 /// # Safety
 /// Invoked by Win32 with valid window message arguments matching `msg`.
@@ -610,9 +674,9 @@ unsafe extern "system" fn edit_subclass_proc(
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     // SAFETY: Non-zero `ptr` points to a live `EditSubclassState` owned by this child `EDIT`.
-    let (original_proc, parent, kind) = unsafe {
+    let (original_proc, parent) = unsafe {
         let state = &*(ptr as *const EditSubclassState);
-        (state.original_proc, state.parent, state.kind)
+        (state.original_proc, state.parent)
     };
 
     match msg {
@@ -632,33 +696,22 @@ unsafe extern "system" fn edit_subclass_proc(
             // SAFETY: `GetKeyState` takes a virtual key code integer.
             let ctrl_down = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             if ctrl_down && (vk == b'F' as u16 || vk == b'N' as u16) {
-                let msg = if vk == b'F' as u16 {
+                let app_msg = if vk == b'F' as u16 {
                     WM_APP_FOCUS_SEARCH
                 } else {
-                    WM_APP_FOCUS_QUICK
+                    WM_APP_NEW_NOTE
                 };
                 // SAFETY: `parent` is the owning `ManagerWindow` alive while child exists.
                 unsafe {
-                    let _ = PostMessageW(Some(parent), msg, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(parent), app_msg, WPARAM(0), LPARAM(0));
                 }
                 return LRESULT(0);
             }
             if vk == VK_RETURN.0 {
-                if kind == EditKind::Quick {
-                    // SAFETY: `parent` is the owning `ManagerWindow` alive while child exists.
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(parent),
-                            WM_APP_QUICK_SUBMIT,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                }
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE.0 {
-                // SAFETY: Clears text (which triggers `EN_CHANGE`) and returns focus to parent.
+                // SAFETY: Clears text (triggering `EN_CHANGE`) and returns focus to parent.
                 unsafe {
                     let _ = SetWindowTextW(hwnd, w!(""));
                     let _ = SetFocus(Some(parent));
@@ -722,33 +775,28 @@ fn compute_current_notes_layout(hwnd: HWND) -> Option<NotesViewLayout> {
         h,
         &inner.notes,
         inner.filter,
-        inner.layout_mode,
         inner.has_search_text,
-        inner.scroll_y,
+        inner.notes_scroll_y,
     ))
 }
 
 fn compute_current_settings_layout(hwnd: HWND) -> Option<SettingsViewLayout> {
     let (w, h) = client_size_dip(hwnd)?;
-    Some(compute_settings_view(w, h))
+    let state = window_state(hwnd)?;
+    let inner = state.inner.borrow();
+    Some(compute_settings_view(w, h, inner.settings_scroll_y))
 }
 
-fn apply_font_to_edits(
-    search_edit: HWND,
-    quick_edit: HWND,
-    hfont: windows::Win32::Graphics::Gdi::HFONT,
-) {
-    for edit in [search_edit, quick_edit] {
-        if !edit.0.is_null() {
-            // SAFETY: `edit` is a valid child control and `hfont` outlives this call.
-            unsafe {
-                let _ = SendMessageW(
-                    edit,
-                    WM_SETFONT,
-                    Some(WPARAM(hfont.0 as usize)),
-                    Some(LPARAM(1)),
-                );
-            }
+fn apply_font_to_edit(edit: HWND, hfont: windows::Win32::Graphics::Gdi::HFONT) {
+    if !edit.0.is_null() {
+        // SAFETY: `edit` is a valid child control and `hfont` outlives this call.
+        unsafe {
+            let _ = SendMessageW(
+                edit,
+                WM_SETFONT,
+                Some(WPARAM(hfont.0 as usize)),
+                Some(LPARAM(1)),
+            );
         }
     }
 }
@@ -778,7 +826,7 @@ fn position_edit_in_rect(edit: HWND, rect: RectF, dpi: u32, visible: bool) {
     }
 }
 
-fn sync_child_edits(hwnd: HWND) {
+fn sync_search_edit(hwnd: HWND) {
     let snapshot = {
         let Some((w, h)) = client_size_dip(hwnd) else {
             return;
@@ -792,26 +840,21 @@ fn sync_child_edits(hwnd: HWND) {
             h,
             &inner.notes,
             inner.filter,
-            inner.layout_mode,
             inner.has_search_text,
-            inner.scroll_y,
+            inner.notes_scroll_y,
         );
         (
             inner.search_edit,
-            inner.quick_edit,
             inner.dpi,
             should_show_edit(inner.tab, inner.search_focused, inner.has_search_text),
-            should_show_edit(inner.tab, inner.quick_focused, inner.has_quick_text),
             layout.search_edit_rect,
-            layout.quick_edit_rect,
         )
     };
-    let (search_edit, quick_edit, dpi, show_search, show_quick, search_rect, quick_rect) = snapshot;
+    let (search_edit, dpi, show_search, search_rect) = snapshot;
     position_edit_in_rect(search_edit, search_rect, dpi, show_search);
-    position_edit_in_rect(quick_edit, quick_rect, dpi, show_quick);
 }
 
-fn focus_edit(hwnd: HWND, kind: EditKind) {
+fn focus_search(hwnd: HWND) {
     let edit_hwnd = window_state(hwnd).map(|state| {
         let mut inner = state.inner.borrow_mut();
         if inner.tab != ManagerTab::Notes {
@@ -819,18 +862,10 @@ fn focus_edit(hwnd: HWND, kind: EditKind) {
             inner.hovered = ManagerHit::None;
             inner.pressed = ManagerHit::None;
         }
-        match kind {
-            EditKind::Search => {
-                inner.search_focused = true;
-                inner.search_edit
-            }
-            EditKind::Quick => {
-                inner.quick_focused = true;
-                inner.quick_edit
-            }
-        }
+        inner.search_focused = true;
+        inner.search_edit
     });
-    sync_child_edits(hwnd);
+    sync_search_edit(hwnd);
     if let Some(edit) = edit_hwnd
         && !edit.0.is_null()
     {
@@ -875,42 +910,32 @@ fn emit_event(hwnd: HWND, event: ManagerUiEvent) {
     }
 }
 
-fn update_hover(hwnd: HWND, dip_x: f32, dip_y: f32) -> bool {
-    let (tab, notes_layout, settings_layout) = {
-        let Some((w, h)) = client_size_dip(hwnd) else {
-            return false;
-        };
-        let Some(state) = window_state(hwnd) else {
-            return false;
-        };
-        let inner = state.inner.borrow();
-        match inner.tab {
-            ManagerTab::Notes => (
-                ManagerTab::Notes,
-                Some(compute_notes_view(
-                    w,
-                    h,
-                    &inner.notes,
-                    inner.filter,
-                    inner.layout_mode,
-                    inner.has_search_text,
-                    inner.scroll_y,
-                )),
-                None,
-            ),
-            ManagerTab::Settings => (ManagerTab::Settings, None, Some(compute_settings_view(w, h))),
+fn hit_test_active_tab(hwnd: HWND, dip_x: f32, dip_y: f32) -> ManagerHit {
+    let tab = window_state(hwnd).map_or(ManagerTab::Notes, |s| s.inner.borrow().tab);
+    match tab {
+        ManagerTab::Notes => compute_current_notes_layout(hwnd)
+            .map_or(ManagerHit::None, |l| hit_test_notes(&l, dip_x, dip_y)),
+        ManagerTab::Settings => compute_current_settings_layout(hwnd)
+            .map_or(ManagerHit::None, |l| hit_test_settings(&l, dip_x, dip_y)),
+    }
+}
+
+fn active_scrollbar_metrics(hwnd: HWND) -> Option<(ManagerTab, RectF, RectF, f32)> {
+    let tab = window_state(hwnd).map_or(ManagerTab::Notes, |s| s.inner.borrow().tab);
+    match tab {
+        ManagerTab::Notes => {
+            let l = compute_current_notes_layout(hwnd)?;
+            Some((tab, l.scrollbar_track?, l.scrollbar_thumb?, l.max_scroll))
         }
-    };
+        ManagerTab::Settings => {
+            let l = compute_current_settings_layout(hwnd)?;
+            Some((tab, l.scrollbar_track?, l.scrollbar_thumb?, l.max_scroll))
+        }
+    }
+}
 
-    let new_hit = match tab {
-        ManagerTab::Notes => notes_layout
-            .as_ref()
-            .map_or(ManagerHit::None, |l| hit_test_notes(l, dip_x, dip_y)),
-        ManagerTab::Settings => settings_layout
-            .as_ref()
-            .map_or(ManagerHit::None, |l| hit_test_settings(l, dip_x, dip_y)),
-    };
-
+fn update_hover(hwnd: HWND, dip_x: f32, dip_y: f32) -> bool {
+    let new_hit = hit_test_active_tab(hwnd, dip_x, dip_y);
     window_state(hwnd).is_some_and(|state| {
         let mut inner = state.inner.borrow_mut();
         if inner.hovered != new_hit {
@@ -956,41 +981,11 @@ fn apply_setting_update(hwnd: HWND, mutate: impl FnOnce(&mut AppSettings)) {
         mutate(&mut next);
         let validated = next.validated();
         inner.settings = validated.clone();
-        inner.show_saved_badge = true;
         validated
     });
     if let Some(validated) = validated {
-        // SAFETY: `hwnd` is valid; arms/resets the 2-second saved badge timer.
-        unsafe {
-            let _ = SetTimer(Some(hwnd), SAVED_BADGE_TIMER_ID, SAVED_BADGE_DURATION_MS, None);
-        }
         emit_event(hwnd, ManagerUiEvent::SaveSettings(validated));
         invalidate(hwnd);
-    }
-}
-
-fn submit_quick_note(hwnd: HWND, from_cta_button: bool) {
-    let quick_hwnd = window_state(hwnd).map(|s| s.inner.borrow().quick_edit);
-    let Some(quick_edit) = quick_hwnd else {
-        return;
-    };
-    let text = read_window_text(quick_edit);
-    if !text.trim().is_empty() {
-        // SAFETY: Clears `quick_edit`, moves focus back to parent, and hides it cleanly.
-        unsafe {
-            let _ = SetWindowTextW(quick_edit, w!(""));
-            let _ = SetFocus(Some(hwnd));
-            let _ = ShowWindow(quick_edit, SW_HIDE);
-        }
-        if let Some(state) = window_state(hwnd) {
-            let mut inner = state.inner.borrow_mut();
-            inner.has_quick_text = false;
-            inner.quick_focused = false;
-        }
-        invalidate(hwnd);
-        emit_event(hwnd, ManagerUiEvent::CreateNoteWithContent(text));
-    } else if from_cta_button {
-        emit_event(hwnd, ManagerUiEvent::NewNote);
     }
 }
 
@@ -1023,11 +1018,120 @@ fn confirm_and_delete_note(hwnd: HWND, note_id: NoteId) {
     }
 }
 
+fn append_menu_item(
+    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    id: usize,
+    label: &str,
+    checked: bool,
+) -> Option<()> {
+    let wide = to_wide_null(label);
+    let flags = if checked {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING | MF_UNCHECKED
+    };
+    // SAFETY: `menu` is a valid popup menu handle and `wide` is NUL-terminated UTF-16 alive
+    // during `AppendMenuW`.
+    unsafe { AppendMenuW(menu, flags, id, PCWSTR(wide.as_ptr())) }.ok()
+}
+
+fn append_menu_separator(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) -> Option<()> {
+    // SAFETY: `menu` is a valid popup menu handle; `MF_SEPARATOR` ignores the text pointer.
+    unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) }.ok()
+}
+
+fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
+    let snapshot = window_state(hwnd).and_then(|state| {
+        let mut inner = state.inner.borrow_mut();
+        inner.selected_note_id = Some(note_id.clone());
+        inner
+            .notes
+            .iter()
+            .find(|n| n.id == note_id)
+            .map(|n| (n.visibility, n.style.theme.clone()))
+    });
+    let Some((visibility, active_theme)) = snapshot else {
+        return;
+    };
+    invalidate(hwnd);
+
+    // SAFETY: Creating a new popup menu takes no pointers; ownership transfers to `OwnedHMenu`.
+    let Some(menu) = unsafe { CreatePopupMenu() }.ok().map(OwnedHMenu::new) else {
+        return;
+    };
+
+    let roll_label = if visibility == Visibility::RolledUp {
+        "Mở rộng"
+    } else {
+        "Cuộn gọn"
+    };
+
+    if append_menu_item(menu.get(), CMD_OPEN, "Mở / Đưa lên trước", false).is_none()
+        || append_menu_item(menu.get(), CMD_ROLL_UP, roll_label, false).is_none()
+    {
+        return;
+    }
+    if visibility != Visibility::Hidden
+        && append_menu_item(menu.get(), CMD_HIDE, "Ẩn ghi chú", false).is_none()
+    {
+        return;
+    }
+    if append_menu_separator(menu.get()).is_none() {
+        return;
+    }
+    for (cmd_id, theme_id, label) in THEME_MENU_ITEMS {
+        if append_menu_item(menu.get(), cmd_id, label, active_theme == theme_id).is_none() {
+            return;
+        }
+    }
+    if append_menu_separator(menu.get()).is_none()
+        || append_menu_item(menu.get(), CMD_DELETE, "Xóa ghi chú...", false).is_none()
+    {
+        return;
+    }
+
+    // SAFETY: Focusing `hwnd` before `TrackPopupMenu` ensures clicking outside dismisses cleanly.
+    // No `RefCell` borrow is held across this modal menu loop.
+    let selected = unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu.get(),
+            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+            screen_pt.x,
+            screen_pt.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        cmd.0 as usize
+    };
+
+    match selected {
+        CMD_OPEN => emit_event(hwnd, ManagerUiEvent::OpenNote(note_id)),
+        CMD_ROLL_UP => emit_event(hwnd, ManagerUiEvent::RollUpNote(note_id)),
+        CMD_HIDE => emit_event(hwnd, ManagerUiEvent::ToggleNoteVisibility(note_id)),
+        CMD_DELETE => confirm_and_delete_note(hwnd, note_id),
+        other => {
+            if let Some((_, theme_id, _)) = THEME_MENU_ITEMS.iter().find(|(id, _, _)| *id == other)
+            {
+                emit_event(
+                    hwnd,
+                    ManagerUiEvent::SetNoteTheme(note_id, (*theme_id).to_string()),
+                );
+            }
+        }
+    }
+}
+
 fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
     match hit {
-        ManagerHit::None | ManagerHit::ScrollbarTrack | ManagerHit::ScrollbarThumb => {}
-        ManagerHit::SearchPill => focus_edit(hwnd, EditKind::Search),
-        ManagerHit::QuickPill => focus_edit(hwnd, EditKind::Quick),
+        ManagerHit::None
+        | ManagerHit::ScrollbarTrack
+        | ManagerHit::ScrollbarThumb
+        | ManagerHit::SearchBox
+        | ManagerHit::CardBody(_) => {}
+        ManagerHit::NewNote => emit_event(hwnd, ManagerUiEvent::NewNote),
         ManagerHit::SearchClear => {
             let search_hwnd = window_state(hwnd).map(|state| {
                 let mut inner = state.inner.borrow_mut();
@@ -1040,35 +1144,22 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
                     let _ = SetWindowTextW(search_edit, w!(""));
                 }
             }
-            sync_child_edits(hwnd);
-            invalidate(hwnd);
-        }
-        ManagerHit::LayoutToggle => {
-            if let Some(state) = window_state(hwnd) {
-                let mut inner = state.inner.borrow_mut();
-                inner.layout_mode = match inner.layout_mode {
-                    LayoutMode::Grid => LayoutMode::List,
-                    LayoutMode::List => LayoutMode::Grid,
-                };
-                inner.scroll_y = 0.0;
-            }
+            sync_search_edit(hwnd);
             invalidate(hwnd);
         }
         ManagerHit::OpenSettings => {
-            let hides = window_state(hwnd).map(|state| {
+            let search_hwnd = window_state(hwnd).map(|state| {
                 let mut inner = state.inner.borrow_mut();
                 inner.tab = ManagerTab::Settings;
                 inner.search_focused = false;
-                inner.quick_focused = false;
                 inner.hovered = ManagerHit::None;
                 inner.pressed = ManagerHit::None;
-                (inner.search_edit, inner.quick_edit)
+                inner.search_edit
             });
-            if let Some((s, q)) = hides {
-                // SAFETY: Hide both child `EDIT` controls and return focus to parent on Settings tab.
+            if let Some(s) = search_hwnd {
+                // SAFETY: Hide child `EDIT` and return focus to parent on Settings tab.
                 unsafe {
                     let _ = ShowWindow(s, SW_HIDE);
-                    let _ = ShowWindow(q, SW_HIDE);
                     let _ = SetFocus(Some(hwnd));
                 }
             }
@@ -1081,26 +1172,74 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
                 inner.hovered = ManagerHit::None;
                 inner.pressed = ManagerHit::None;
             }
-            sync_child_edits(hwnd);
+            sync_search_edit(hwnd);
             invalidate(hwnd);
         }
         ManagerHit::FilterChip(filter) => {
             if let Some(state) = window_state(hwnd) {
                 let mut inner = state.inner.borrow_mut();
                 inner.filter = filter;
-                inner.scroll_y = 0.0;
+                inner.notes_scroll_y = 0.0;
             }
             invalidate(hwnd);
         }
         ManagerHit::ShowAll => emit_event(hwnd, ManagerUiEvent::ShowAll),
         ManagerHit::HideAll => emit_event(hwnd, ManagerUiEvent::HideAll),
-        ManagerHit::QuickNewNote => submit_quick_note(hwnd, true),
-        ManagerHit::CardBody(id) => emit_event(hwnd, ManagerUiEvent::OpenNote(id)),
-        ManagerHit::CardColor(id) => emit_event(hwnd, ManagerUiEvent::CycleNoteTheme(id)),
-        ManagerHit::CardToggleVisibility(id) => {
-            emit_event(hwnd, ManagerUiEvent::ToggleNoteVisibility(id));
+        ManagerHit::CardMore(id) => {
+            let anchor = compute_current_notes_layout(hwnd).and_then(|layout| {
+                layout
+                    .cards
+                    .iter()
+                    .find(|c| c.note_id == id)
+                    .map(|c| (c.more_btn.left, c.more_btn.bottom))
+            });
+            let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
+            let mut pt = match anchor {
+                Some((ax, ay)) => POINT {
+                    x: dip_to_px(ax, dpi),
+                    y: dip_to_px(ay + 2.0, dpi),
+                },
+                None => POINT { x: 0, y: 0 },
+            };
+            // SAFETY: `hwnd` is valid and `pt` is writable stack storage.
+            unsafe {
+                let _ = ClientToScreen(hwnd, &mut pt);
+            }
+            show_card_context_menu(hwnd, id, pt);
         }
-        ManagerHit::CardDelete(id) => confirm_and_delete_note(hwnd, id),
+        ManagerHit::SettingStartupToggle => {
+            apply_setting_update(hwnd, |s| {
+                s.launch_on_startup = !s.launch_on_startup;
+            });
+        }
+        ManagerHit::SettingAutoHideToggle => {
+            apply_setting_update(hwnd, |s| {
+                s.auto_hide_enabled = !s.auto_hide_enabled;
+            });
+        }
+        ManagerHit::SettingAutoHidePreset(mins) => {
+            apply_setting_update(hwnd, |s| {
+                s.auto_hide_enabled = true;
+                s.auto_hide_minutes = mins;
+            });
+        }
+        ManagerHit::SettingAutoHideMinus => {
+            apply_setting_update(hwnd, |s| {
+                s.auto_hide_enabled = true;
+                s.auto_hide_minutes = adjust_auto_hide_minutes(s.auto_hide_minutes, false);
+            });
+        }
+        ManagerHit::SettingAutoHidePlus => {
+            apply_setting_update(hwnd, |s| {
+                s.auto_hide_enabled = true;
+                s.auto_hide_minutes = adjust_auto_hide_minutes(s.auto_hide_minutes, true);
+            });
+        }
+        ManagerHit::SettingAlwaysOnTopToggle => {
+            apply_setting_update(hwnd, |s| {
+                s.default_always_on_top = !s.default_always_on_top;
+            });
+        }
         ManagerHit::SettingWidthMinus => {
             apply_setting_update(hwnd, |s| {
                 s.default_width = adjust_setting_dimension(s.default_width, -SETTING_DIM_STEP, true);
@@ -1126,11 +1265,6 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
         ManagerHit::SettingTheme(theme) => {
             apply_setting_update(hwnd, |s| {
                 s.default_style.theme = theme;
-            });
-        }
-        ManagerHit::SettingToggleAlwaysOnTop => {
-            apply_setting_update(hwnd, |s| {
-                s.default_always_on_top = !s.default_always_on_top;
             });
         }
     }
@@ -1164,11 +1298,10 @@ fn handle_paint(hwnd: HWND) {
                 dip_h,
                 &inner.notes,
                 inner.filter,
-                inner.layout_mode,
                 inner.has_search_text,
-                inner.scroll_y,
+                inner.notes_scroll_y,
             );
-            inner.scroll_y = layout.scroll_y;
+            inner.notes_scroll_y = layout.scroll_y;
             let total_notes_count = if inner.has_search_text {
                 inner.notes.len().max(1)
             } else {
@@ -1177,24 +1310,25 @@ fn handle_paint(hwnd: HWND) {
             let hover = inner.hovered.clone();
             let pressed = inner.pressed.clone();
             let hovered_card = hovered_card_id(&hover).map(str::to_string);
+            let selected_card = inner.selected_note_id.clone();
             let render_state = NotesRenderState {
                 filter: inner.filter,
-                layout_mode: inner.layout_mode,
                 search_focused: inner.search_focused,
                 has_search_text: inner.has_search_text,
-                quick_focused: inner.quick_focused,
-                has_quick_text: inner.has_quick_text,
                 hover: &hover,
                 pressed: &pressed,
                 hovered_card: hovered_card.as_deref(),
+                selected_card: selected_card.as_deref(),
                 total_notes_count,
+                now_secs: now_unix_secs(),
             };
             let _ = inner
                 .renderer
                 .paint_notes_view(hwnd, phys_w, phys_h, dpi, &layout, &render_state);
         }
         ManagerTab::Settings => {
-            let layout = compute_settings_view(dip_w, dip_h);
+            let layout = compute_settings_view(dip_w, dip_h, inner.settings_scroll_y);
+            inner.settings_scroll_y = layout.scroll_y;
             let settings = inner.settings.clone();
             let data_dir = inner.data_dir.clone();
             let saved_badge_visible = inner.show_saved_badge;
@@ -1225,7 +1359,7 @@ fn handle_command(hwnd: HWND, wparam: WPARAM) {
                 inner.search_focused = true;
                 inner.search_edit
             });
-            sync_child_edits(hwnd);
+            sync_search_edit(hwnd);
             if let Some(search_edit) = search_hwnd
                 && !search_edit.0.is_null()
             {
@@ -1244,7 +1378,7 @@ fn handle_command(hwnd: HWND, wparam: WPARAM) {
                 inner.search_focused = false;
                 inner.has_search_text = has_text;
             }
-            sync_child_edits(hwnd);
+            sync_search_edit(hwnd);
             if let Some(search_edit) = search_hwnd
                 && !search_edit.0.is_null()
             {
@@ -1263,45 +1397,9 @@ fn handle_command(hwnd: HWND, wparam: WPARAM) {
                 if let Some(state) = window_state(hwnd) {
                     state.inner.borrow_mut().has_search_text = has_text;
                 }
-                sync_child_edits(hwnd);
+                sync_search_edit(hwnd);
                 emit_event(hwnd, ManagerUiEvent::SearchChanged(query));
                 invalidate(hwnd);
-            }
-        }
-        (ID_QUICK_EDIT, EN_SETFOCUS) => {
-            if let Some(state) = window_state(hwnd) {
-                state.inner.borrow_mut().quick_focused = true;
-            }
-            sync_child_edits(hwnd);
-            invalidate(hwnd);
-        }
-        (ID_QUICK_EDIT, EN_KILLFOCUS) => {
-            let quick_hwnd = window_state(hwnd).map(|s| s.inner.borrow().quick_edit);
-            let has_text = quick_hwnd.is_some_and(|h| !read_window_text(h).is_empty());
-            if let Some(state) = window_state(hwnd) {
-                let mut inner = state.inner.borrow_mut();
-                inner.quick_focused = false;
-                inner.has_quick_text = has_text;
-            }
-            sync_child_edits(hwnd);
-            invalidate(hwnd);
-        }
-        (ID_QUICK_EDIT, EN_CHANGE) => {
-            let quick_hwnd = window_state(hwnd).map(|s| s.inner.borrow().quick_edit);
-            if let Some(quick_edit) = quick_hwnd {
-                let has_text = !read_window_text(quick_edit).is_empty();
-                let changed = window_state(hwnd).is_some_and(|state| {
-                    let mut inner = state.inner.borrow_mut();
-                    if inner.has_quick_text != has_text {
-                        inner.has_quick_text = has_text;
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if changed {
-                    invalidate(hwnd);
-                }
             }
         }
         _ => {}
@@ -1317,8 +1415,6 @@ fn handle_ctlcolor_edit(hwnd: HWND, hdc: HDC, ctrl: HWND) -> LRESULT {
             } else {
                 Some((COLOR_SEARCH_BG, inner.search_bg_brush.0))
             }
-        } else if ctrl == inner.quick_edit {
-            Some((COLOR_WHITE, inner.white_brush.0))
         } else {
             None
         }
@@ -1327,7 +1423,7 @@ fn handle_ctlcolor_edit(hwnd: HWND, hdc: HDC, ctrl: HWND) -> LRESULT {
         return LRESULT(0);
     };
     // SAFETY: `hdc` is a valid control DC provided by Win32; `brush` is owned by `ManagerInner`
-    // and lives as long as `hwnd` and its child `EDIT` controls.
+    // and lives as long as `hwnd` and its child `EDIT` control.
     unsafe {
         let _ = SetBkColor(hdc, bg_color);
         let _ = SetBkMode(hdc, OPAQUE);
@@ -1350,7 +1446,23 @@ fn lparam_point_signed(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
-/// Window procedure for the Google Keep–inspired Direct2D Manager & Settings window.
+fn set_active_scroll(hwnd: HWND, tab: ManagerTab, new_scroll: f32) -> bool {
+    window_state(hwnd).is_some_and(|s| {
+        let mut inner = s.inner.borrow_mut();
+        let target = match tab {
+            ManagerTab::Notes => &mut inner.notes_scroll_y,
+            ManagerTab::Settings => &mut inner.settings_scroll_y,
+        };
+        if (*target - new_scroll).abs() > 0.1 {
+            *target = new_scroll;
+            true
+        } else {
+            false
+        }
+    })
+}
+
+/// Window procedure for the Windows Sticky Notes–style Direct2D Manager & Settings window.
 ///
 /// # Safety
 /// Invoked by Win32 with valid window message arguments matching `msg`.
@@ -1441,7 +1553,7 @@ unsafe extern "system" fn manager_wnd_proc(
                 let dpi = inner.dpi;
                 inner.renderer.resize(phys_w, phys_h, dpi);
             }
-            sync_child_edits(hwnd);
+            sync_search_edit(hwnd);
             invalidate(hwnd);
             LRESULT(0)
         }
@@ -1455,12 +1567,12 @@ unsafe extern "system" fn manager_wnd_proc(
                 let mut inner = state.inner.borrow_mut();
                 inner.dpi = new_dpi;
                 let hfont = new_font.0;
-                // Keep old font alive until after `WM_SETFONT` replaces it on both children.
+                // Keep old font alive until after `WM_SETFONT` replaces it on the child edit.
                 let old_font = std::mem::replace(&mut inner.edit_font, new_font);
-                (inner.search_edit, inner.quick_edit, hfont, old_font)
+                (inner.search_edit, hfont, old_font)
             });
-            if let Some((search_edit, quick_edit, hfont, _old_font)) = updated {
-                apply_font_to_edits(search_edit, quick_edit, hfont);
+            if let Some((search_edit, hfont, _old_font)) = updated {
+                apply_font_to_edit(search_edit, hfont);
                 let suggested_ptr = lparam.0 as *const RECT;
                 if !suggested_ptr.is_null() {
                     // SAFETY: During `WM_DPICHANGED`, `lparam` points to a valid suggested `RECT`.
@@ -1483,7 +1595,7 @@ unsafe extern "system" fn manager_wnd_proc(
                 {
                     state.inner.borrow_mut().renderer.resize(phys_w, phys_h, new_dpi);
                 }
-                sync_child_edits(hwnd);
+                sync_search_edit(hwnd);
                 invalidate(hwnd);
             }
             LRESULT(0)
@@ -1495,16 +1607,12 @@ unsafe extern "system" fn manager_wnd_proc(
             handle_command(hwnd, wparam);
             LRESULT(0)
         }
-        WM_APP_QUICK_SUBMIT => {
-            submit_quick_note(hwnd, false);
-            LRESULT(0)
-        }
         WM_APP_FOCUS_SEARCH => {
-            focus_edit(hwnd, EditKind::Search);
+            focus_search(hwnd);
             LRESULT(0)
         }
-        WM_APP_FOCUS_QUICK => {
-            focus_edit(hwnd, EditKind::Quick);
+        WM_APP_NEW_NOTE => {
+            emit_event(hwnd, ManagerUiEvent::NewNote);
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -1513,11 +1621,11 @@ unsafe extern "system" fn manager_wnd_proc(
             if ctrl_down {
                 let vk = wparam.0 as u16;
                 if vk == b'F' as u16 {
-                    focus_edit(hwnd, EditKind::Search);
+                    focus_search(hwnd);
                     return LRESULT(0);
                 }
                 if vk == b'N' as u16 {
-                    focus_edit(hwnd, EditKind::Quick);
+                    emit_event(hwnd, ManagerUiEvent::NewNote);
                     return LRESULT(0);
                 }
             }
@@ -1542,32 +1650,34 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_SETCURSOR => {
-            // Only override cursor for the parent client area so child `EDIT` controls keep
-            // their native `IDC_IBEAM` cursor.
+            // Only override cursor for the parent client area so the child `EDIT` keeps its
+            // native `IDC_IBEAM` cursor.
             if wparam.0 == hwnd.0 as usize && loword(lparam.0 as usize) == HTCLIENT as u16 {
                 let hit = window_state(hwnd)
                     .map_or(ManagerHit::None, |s| s.inner.borrow().hovered.clone());
                 let cursor_id = match hit {
-                    ManagerHit::SearchPill | ManagerHit::QuickPill => IDC_IBEAM,
-                    ManagerHit::CardBody(_)
-                    | ManagerHit::CardColor(_)
-                    | ManagerHit::CardToggleVisibility(_)
-                    | ManagerHit::CardDelete(_)
+                    ManagerHit::SearchBox => IDC_IBEAM,
+                    ManagerHit::NewNote
                     | ManagerHit::SearchClear
-                    | ManagerHit::LayoutToggle
                     | ManagerHit::OpenSettings
                     | ManagerHit::BackToNotes
                     | ManagerHit::FilterChip(_)
                     | ManagerHit::ShowAll
                     | ManagerHit::HideAll
-                    | ManagerHit::QuickNewNote
+                    | ManagerHit::ScrollbarThumb
+                    | ManagerHit::CardBody(_)
+                    | ManagerHit::CardMore(_)
+                    | ManagerHit::SettingStartupToggle
+                    | ManagerHit::SettingAutoHideToggle
+                    | ManagerHit::SettingAutoHidePreset(_)
+                    | ManagerHit::SettingAutoHideMinus
+                    | ManagerHit::SettingAutoHidePlus
+                    | ManagerHit::SettingAlwaysOnTopToggle
                     | ManagerHit::SettingWidthMinus
                     | ManagerHit::SettingWidthPlus
                     | ManagerHit::SettingHeightMinus
                     | ManagerHit::SettingHeightPlus
-                    | ManagerHit::SettingTheme(_)
-                    | ManagerHit::SettingToggleAlwaysOnTop
-                    | ManagerHit::ScrollbarThumb => IDC_HAND,
+                    | ManagerHit::SettingTheme(_) => IDC_HAND,
                     ManagerHit::None | ManagerHit::ScrollbarTrack => IDC_ARROW,
                 };
                 // SAFETY: Loading a standard system cursor and applying it during `WM_SETCURSOR`.
@@ -1591,29 +1701,19 @@ unsafe extern "system" fn manager_wnd_proc(
 
             let drag_offset = window_state(hwnd).and_then(|s| {
                 let inner = s.inner.borrow();
-                inner.dragging_scrollbar.then_some(inner.scrollbar_grab_offset_dip)
+                inner
+                    .dragging_scrollbar
+                    .then_some(inner.scrollbar_grab_offset_dip)
             });
             if let Some(grab_offset) = drag_offset {
-                if let Some(layout) = compute_current_notes_layout(hwnd)
-                    && let (Some(track), Some(thumb)) =
-                        (layout.scrollbar_track, layout.scrollbar_thumb)
-                {
+                if let Some((tab, track, thumb, max_scroll)) = active_scrollbar_metrics(hwnd) {
                     let new_scroll = scrollbar_scroll_from_thumb_top(
                         dip_y - grab_offset,
                         track,
                         thumb.height(),
-                        layout.max_scroll,
+                        max_scroll,
                     );
-                    let changed = window_state(hwnd).is_some_and(|s| {
-                        let mut inner = s.inner.borrow_mut();
-                        if (inner.scroll_y - new_scroll).abs() > 0.25 {
-                            inner.scroll_y = new_scroll;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if changed {
+                    if set_active_scroll(hwnd, tab, new_scroll) {
                         invalidate(hwnd);
                     }
                 }
@@ -1642,21 +1742,21 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            let on_notes =
-                window_state(hwnd).is_some_and(|s| s.inner.borrow().tab == ManagerTab::Notes);
-            if on_notes && let Some(layout) = compute_current_notes_layout(hwnd) {
+            let metrics = {
+                let tab = window_state(hwnd).map_or(ManagerTab::Notes, |s| s.inner.borrow().tab);
+                match tab {
+                    ManagerTab::Notes => {
+                        compute_current_notes_layout(hwnd).map(|l| (tab, l.scroll_y, l.max_scroll))
+                    }
+                    ManagerTab::Settings => compute_current_settings_layout(hwnd)
+                        .map(|l| (tab, l.scroll_y, l.max_scroll)),
+                }
+            };
+            if let Some((tab, cur_scroll, max_scroll)) = metrics {
                 let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                 let delta_dip = -(wheel_delta as f32 / 120.0) * SCROLL_STEP_DIP;
-                let next_scroll = (layout.scroll_y + delta_dip).clamp(0.0, layout.max_scroll);
-                let scroll_changed = window_state(hwnd).is_some_and(|s| {
-                    let mut inner = s.inner.borrow_mut();
-                    if (inner.scroll_y - next_scroll).abs() > 0.1 {
-                        inner.scroll_y = next_scroll;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                let next_scroll = (cur_scroll + delta_dip).clamp(0.0, max_scroll);
+                let scroll_changed = set_active_scroll(hwnd, tab, next_scroll);
                 let (sx, sy) = lparam_point_signed(lparam);
                 let mut pt = POINT { x: sx, y: sy };
                 // SAFETY: `hwnd` is valid and `pt` is writable stack storage.
@@ -1667,7 +1767,6 @@ unsafe extern "system" fn manager_wnd_proc(
                     false
                 };
                 if scroll_changed || hover_changed {
-                    sync_child_edits(hwnd);
                     invalidate(hwnd);
                 }
             }
@@ -1679,90 +1778,80 @@ unsafe extern "system" fn manager_wnd_proc(
             let dip_x = px_to_dip(px_x, dpi);
             let dip_y = px_to_dip(px_y, dpi);
 
-            let tab = window_state(hwnd).map_or(ManagerTab::Notes, |s| s.inner.borrow().tab);
-            let hit = match tab {
-                ManagerTab::Notes => {
-                    let Some(layout) = compute_current_notes_layout(hwnd) else {
-                        return LRESULT(0);
-                    };
-                    let hit = hit_test_notes(&layout, dip_x, dip_y);
-                    match hit {
-                        ManagerHit::ScrollbarThumb => {
-                            // SAFETY: Blur any focused child `EDIT` so empty pills show placeholder.
-                            unsafe {
-                                let _ = SetFocus(Some(hwnd));
-                            }
-                            if let Some(thumb) = layout.scrollbar_thumb {
-                                if let Some(state) = window_state(hwnd) {
-                                    let mut inner = state.inner.borrow_mut();
-                                    inner.dragging_scrollbar = true;
-                                    inner.scrollbar_grab_offset_dip = dip_y - thumb.top;
-                                    inner.pressed = ManagerHit::ScrollbarThumb;
-                                    inner.hovered = ManagerHit::ScrollbarThumb;
-                                }
-                                // SAFETY: Captures mouse drag until `WM_LBUTTONUP` / `WM_CAPTURECHANGED`.
-                                unsafe {
-                                    let _ = SetCapture(hwnd);
-                                }
-                                invalidate(hwnd);
-                            }
-                            return LRESULT(0);
+            let hit = hit_test_active_tab(hwnd, dip_x, dip_y);
+            match hit {
+                ManagerHit::SearchBox => {
+                    focus_search(hwnd);
+                    return LRESULT(0);
+                }
+                ManagerHit::ScrollbarThumb => {
+                    // SAFETY: Blur any focused search edit before dragging scrollbar.
+                    unsafe {
+                        let _ = SetFocus(Some(hwnd));
+                    }
+                    if let Some((_tab, _track, thumb, _max_scroll)) = active_scrollbar_metrics(hwnd)
+                    {
+                        if let Some(state) = window_state(hwnd) {
+                            let mut inner = state.inner.borrow_mut();
+                            inner.dragging_scrollbar = true;
+                            inner.scrollbar_grab_offset_dip = dip_y - thumb.top;
+                            inner.pressed = ManagerHit::ScrollbarThumb;
+                            inner.hovered = ManagerHit::ScrollbarThumb;
                         }
-                        ManagerHit::ScrollbarTrack => {
-                            // SAFETY: Blur any focused child `EDIT` so empty pills show placeholder.
-                            unsafe {
-                                let _ = SetFocus(Some(hwnd));
-                            }
-                            if let (Some(track), Some(thumb)) =
-                                (layout.scrollbar_track, layout.scrollbar_thumb)
-                            {
-                                let new_scroll = scrollbar_scroll_from_thumb_top(
-                                    dip_y - thumb.height() * 0.5,
-                                    track,
-                                    thumb.height(),
-                                    layout.max_scroll,
-                                );
-                                if let Some(state) = window_state(hwnd) {
-                                    state.inner.borrow_mut().scroll_y = new_scroll;
-                                }
-                                invalidate(hwnd);
-                            }
-                            return LRESULT(0);
+                        // SAFETY: Captures drag until `WM_LBUTTONUP` / `WM_CAPTURECHANGED`.
+                        unsafe {
+                            let _ = SetCapture(hwnd);
                         }
-                        ManagerHit::SearchPill => {
-                            focus_edit(hwnd, EditKind::Search);
-                            return LRESULT(0);
-                        }
-                        ManagerHit::QuickPill => {
-                            focus_edit(hwnd, EditKind::Quick);
-                            return LRESULT(0);
-                        }
-                        ManagerHit::SearchClear => hit,
-                        _ => {
-                            // SAFETY: Blur any focused child `EDIT` on non-edit clicks.
-                            unsafe {
-                                let _ = SetFocus(Some(hwnd));
-                            }
-                            hit
-                        }
+                        invalidate(hwnd);
+                    }
+                    return LRESULT(0);
+                }
+                ManagerHit::ScrollbarTrack => {
+                    // SAFETY: Blur any focused search edit on scrollbar track click.
+                    unsafe {
+                        let _ = SetFocus(Some(hwnd));
+                    }
+                    if let Some((tab, track, thumb, max_scroll)) = active_scrollbar_metrics(hwnd) {
+                        let new_scroll = scrollbar_scroll_from_thumb_top(
+                            dip_y - thumb.height() * 0.5,
+                            track,
+                            thumb.height(),
+                            max_scroll,
+                        );
+                        set_active_scroll(hwnd, tab, new_scroll);
+                        invalidate(hwnd);
+                    }
+                    return LRESULT(0);
+                }
+                ManagerHit::SearchClear => {}
+                _ => {
+                    // SAFETY: Blur any focused child `EDIT` on non-edit clicks.
+                    unsafe {
+                        let _ = SetFocus(Some(hwnd));
                     }
                 }
-                ManagerTab::Settings => compute_current_settings_layout(hwnd)
-                    .map_or(ManagerHit::None, |l| hit_test_settings(&l, dip_x, dip_y)),
-            };
+            }
 
-            if hit != ManagerHit::None {
-                if let Some(state) = window_state(hwnd) {
-                    let mut inner = state.inner.borrow_mut();
+            if let Some(state) = window_state(hwnd) {
+                let mut inner = state.inner.borrow_mut();
+                match &hit {
+                    ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => {
+                        inner.selected_note_id = Some(id.clone());
+                    }
+                    _ => {}
+                }
+                if hit != ManagerHit::None {
                     inner.hovered = hit.clone();
                     inner.pressed = hit;
                 }
+            }
+            if window_state(hwnd).is_some_and(|s| s.inner.borrow().pressed != ManagerHit::None) {
                 // SAFETY: Captures press so dragging off a control cancels cleanly on release.
                 unsafe {
                     let _ = SetCapture(hwnd);
                 }
-                invalidate(hwnd);
             }
+            invalidate(hwnd);
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -1783,7 +1872,7 @@ unsafe extern "system" fn manager_wnd_proc(
             );
 
             if was_dragging || pressed != ManagerHit::None {
-                // SAFETY: Release capture before invoking modal dialogs or event callbacks.
+                // SAFETY: Release capture before invoking modal dialogs/menus or event callbacks.
                 unsafe {
                     let _ = ReleaseCapture();
                 }
@@ -1795,13 +1884,7 @@ unsafe extern "system" fn manager_wnd_proc(
                 return LRESULT(0);
             }
 
-            let tab = window_state(hwnd).map_or(ManagerTab::Notes, |s| s.inner.borrow().tab);
-            let release_hit = match tab {
-                ManagerTab::Notes => compute_current_notes_layout(hwnd)
-                    .map_or(ManagerHit::None, |l| hit_test_notes(&l, dip_x, dip_y)),
-                ManagerTab::Settings => compute_current_settings_layout(hwnd)
-                    .map_or(ManagerHit::None, |l| hit_test_settings(&l, dip_x, dip_y)),
-            };
+            let release_hit = hit_test_active_tab(hwnd, dip_x, dip_y);
             if let Some(state) = window_state(hwnd) {
                 state.inner.borrow_mut().hovered = release_hit.clone();
             }
@@ -1809,6 +1892,43 @@ unsafe extern "system" fn manager_wnd_proc(
 
             if pressed != ManagerHit::None && pressed == release_hit {
                 dispatch_hit_action(hwnd, release_hit);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDBLCLK => {
+            let (px_x, px_y) = lparam_point_signed(lparam);
+            let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
+            let dip_x = px_to_dip(px_x, dpi);
+            let dip_y = px_to_dip(px_y, dpi);
+
+            if let ManagerHit::CardBody(id) = hit_test_active_tab(hwnd, dip_x, dip_y) {
+                if let Some(state) = window_state(hwnd) {
+                    state.inner.borrow_mut().selected_note_id = Some(id.clone());
+                }
+                invalidate(hwnd);
+                emit_event(hwnd, ManagerUiEvent::OpenNote(id));
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let on_notes =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().tab == ManagerTab::Notes);
+            if on_notes {
+                let (px_x, px_y) = lparam_point_signed(lparam);
+                let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
+                let hit = hit_test_active_tab(hwnd, px_to_dip(px_x, dpi), px_to_dip(px_y, dpi));
+                let card_id = match hit {
+                    ManagerHit::CardBody(id) | ManagerHit::CardMore(id) => Some(id),
+                    _ => None,
+                };
+                if let Some(id) = card_id {
+                    let mut pt = POINT { x: px_x, y: px_y };
+                    // SAFETY: `hwnd` is valid and `pt` is writable stack storage.
+                    unsafe {
+                        let _ = ClientToScreen(hwnd, &mut pt);
+                    }
+                    show_card_context_menu(hwnd, id, pt);
+                }
             }
             LRESULT(0)
         }
@@ -1858,13 +1978,8 @@ mod tests {
     #[test]
     fn hovered_card_id_extracts_id_only_for_card_hits() {
         assert_eq!(hovered_card_id(&ManagerHit::CardBody("a".into())), Some("a"));
-        assert_eq!(hovered_card_id(&ManagerHit::CardColor("b".into())), Some("b"));
-        assert_eq!(
-            hovered_card_id(&ManagerHit::CardToggleVisibility("c".into())),
-            Some("c")
-        );
-        assert_eq!(hovered_card_id(&ManagerHit::CardDelete("d".into())), Some("d"));
-        assert_eq!(hovered_card_id(&ManagerHit::SearchPill), None);
+        assert_eq!(hovered_card_id(&ManagerHit::CardMore("b".into())), Some("b"));
+        assert_eq!(hovered_card_id(&ManagerHit::SearchBox), None);
         assert_eq!(hovered_card_id(&ManagerHit::None), None);
     }
 
@@ -1875,6 +1990,16 @@ mod tests {
         assert_eq!(adjust_setting_dimension(MIN_NOTE_WIDTH, -20, true), MIN_NOTE_WIDTH);
         assert_eq!(adjust_setting_dimension(MAX_NOTE_HEIGHT, 20, false), MAX_NOTE_HEIGHT);
         assert_eq!(adjust_setting_dimension(MIN_NOTE_HEIGHT, -20, false), MIN_NOTE_HEIGHT);
+    }
+
+    #[test]
+    fn adjust_auto_hide_minutes_steps_by_1_below_15_and_by_5_at_or_above_15() {
+        assert_eq!(adjust_auto_hide_minutes(1, false), 1);
+        assert_eq!(adjust_auto_hide_minutes(14, true), 15);
+        assert_eq!(adjust_auto_hide_minutes(15, false), 14);
+        assert_eq!(adjust_auto_hide_minutes(15, true), 20);
+        assert_eq!(adjust_auto_hide_minutes(20, false), 15);
+        assert_eq!(adjust_auto_hide_minutes(1440, true), 1440);
     }
 
     #[test]

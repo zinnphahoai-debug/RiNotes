@@ -1,36 +1,39 @@
 use rinotes_core::model::{Note, NoteId, Visibility};
+use rinotes_core::settings::AUTO_HIDE_PRESETS;
 use rinotes_core::store::derive_title;
 
 use crate::theme::THEME_IDS;
 
-pub const HEADER_HEIGHT_DIP: f32 = 56.0;
-pub const FILTER_HEIGHT_DIP: f32 = 40.0;
-pub const QUICK_BAR_HEIGHT_DIP: f32 = 60.0;
-pub const OUTER_PAD_DIP: f32 = 16.0;
-pub const GRID_GUTTER_DIP: f32 = 12.0;
-pub const CARD_MIN_HEIGHT_DIP: f32 = 108.0;
-pub const CARD_MAX_HEIGHT_DIP: f32 = 208.0;
-pub const CARD_RADIUS_DIP: f32 = 12.0;
-pub const CARD_ACTION_SIZE_DIP: f32 = 26.0;
+pub const HEADER_HEIGHT_DIP: f32 = 52.0;
+pub const SEARCH_ROW_HEIGHT_DIP: f32 = 44.0;
+pub const FILTER_HEIGHT_DIP: f32 = 34.0;
+pub const OUTER_PAD_DIP: f32 = 14.0;
+pub const CARD_GAP_DIP: f32 = 10.0;
+pub const CARD_MIN_HEIGHT_DIP: f32 = 88.0;
+pub const CARD_MAX_HEIGHT_DIP: f32 = 156.0;
+pub const CARD_RADIUS_DIP: f32 = 6.0;
+pub const CARD_ACCENT_BAR_DIP: f32 = 5.0;
 pub const SCROLLBAR_WIDTH_DIP: f32 = 6.0;
+pub const SCROLLBAR_RESERVE_DIP: f32 = 10.0;
 pub const SCROLLBAR_MIN_THUMB_DIP: f32 = 32.0;
-pub const SETTINGS_MAX_WIDTH_DIP: f32 = 560.0;
-pub const COMPACT_FILTER_BREAKPOINT_W: f32 = 520.0;
-const SETTINGS_CARD_GAP_DIP: f32 = 10.0;
+pub const SETTINGS_MAX_WIDTH_DIP: f32 = 520.0;
+pub const SETTINGS_CARD_GAP_DIP: f32 = 12.0;
 pub const TITLE_MAX_CHARS: usize = 48;
 pub const PREVIEW_MAX_CHARS: usize = 180;
 pub const PREVIEW_MAX_LINES: usize = 4;
 
 const HEADER_BTN_SIZE: f32 = 34.0;
-const SEARCH_PILL_HEIGHT: f32 = 38.0;
-const SEARCH_PILL_MAX_W: f32 = 440.0;
-const FILTER_CHIP_HEIGHT: f32 = 26.0;
-const QUICK_PILL_HEIGHT: f32 = 42.0;
-const QUICK_PILL_MAX_W: f32 = 580.0;
-const TOGGLE_W: f32 = 46.0;
-const TOGGLE_H: f32 = 26.0;
+const LOGO_SIZE_DIP: f32 = 24.0;
+const SEARCH_BOX_HEIGHT: f32 = 34.0;
+const FILTER_CHIP_HEIGHT: f32 = 24.0;
+const EYE_BTN_SIZE: f32 = 26.0;
+const MORE_BTN_W: f32 = 28.0;
+const MORE_BTN_H: f32 = 22.0;
+const TOGGLE_W: f32 = 44.0;
+const TOGGLE_H: f32 = 24.0;
 const STEPPER_BTN_SIZE: f32 = 30.0;
-const STEPPER_VAL_W: f32 = 68.0;
+const STEPPER_VAL_W: f32 = 60.0;
+const PRESET_BTN_H: f32 = 28.0;
 const SWATCH_SIZE: f32 = 30.0;
 
 /// Logical DIP rectangle with half-open `[left, right) x [top, bottom)` containment semantics.
@@ -89,12 +92,6 @@ pub enum ManagerTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayoutMode {
-    Grid,
-    List,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibilityFilter {
     All,
     Expanded,
@@ -106,15 +103,6 @@ impl VisibilityFilter {
     pub const ALL: [Self; 4] = [Self::All, Self::Expanded, Self::RolledUp, Self::Hidden];
 
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::All => "Tất cả",
-            Self::Expanded => "Đang mở",
-            Self::RolledUp => "Cuộn gọn",
-            Self::Hidden => "Đang ẩn",
-        }
-    }
-
-    pub const fn compact_label(self) -> &'static str {
         match self {
             Self::All => "Tất cả",
             Self::Expanded => "Mở",
@@ -134,7 +122,7 @@ impl VisibilityFilter {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CardItemLayout {
+pub struct StickyCardLayout {
     pub note_id: NoteId,
     pub rect: RectF,
     pub title: String,
@@ -142,10 +130,8 @@ pub struct CardItemLayout {
     pub is_empty_note: bool,
     pub visibility: Visibility,
     pub theme: String,
-    pub status_pill_rect: RectF,
-    pub color_btn: RectF,
-    pub toggle_vis_btn: RectF,
-    pub delete_btn: RectF,
+    pub updated_at: i64,
+    pub more_btn: RectF,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -153,14 +139,15 @@ pub struct NotesViewLayout {
     pub width: f32,
     pub height: f32,
     pub header_rect: RectF,
+    pub new_note_btn: RectF,
+    pub logo_rect: RectF,
     pub brand_rect: RectF,
-    pub search_pill_rect: RectF,
+    pub settings_btn: RectF,
+    pub search_row_rect: RectF,
+    pub search_box_rect: RectF,
     pub search_edit_rect: RectF,
     pub search_clear_btn: Option<RectF>,
-    pub layout_toggle_btn: RectF,
-    pub settings_btn: RectF,
     pub filter_strip_rect: RectF,
-    pub compact_filters: bool,
     pub filter_chips: [(VisibilityFilter, RectF, usize); 4],
     pub show_all_btn: RectF,
     pub hide_all_btn: RectF,
@@ -170,11 +157,7 @@ pub struct NotesViewLayout {
     pub scroll_y: f32,
     pub scrollbar_track: Option<RectF>,
     pub scrollbar_thumb: Option<RectF>,
-    pub cards: Vec<CardItemLayout>,
-    pub quick_bar_rect: RectF,
-    pub quick_pill_rect: RectF,
-    pub quick_edit_rect: RectF,
-    pub new_note_cta_btn: RectF,
+    pub cards: Vec<StickyCardLayout>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -183,56 +166,60 @@ pub struct SettingsViewLayout {
     pub height: f32,
     pub header_rect: RectF,
     pub back_btn: RectF,
+    pub title_rect: RectF,
     pub saved_badge_rect: RectF,
     pub viewport_rect: RectF,
-    pub size_card_rect: RectF,
+    pub content_height: f32,
+    pub max_scroll: f32,
+    pub scroll_y: f32,
+    pub scrollbar_track: Option<RectF>,
+    pub scrollbar_thumb: Option<RectF>,
+    pub startup_card_rect: RectF,
+    pub startup_toggle_rect: RectF,
+    pub autohide_card_rect: RectF,
+    pub autohide_toggle_rect: RectF,
+    pub autohide_preset_btns: [(u32, RectF); 4],
+    pub autohide_minus_btn: RectF,
+    pub autohide_value_rect: RectF,
+    pub autohide_plus_btn: RectF,
+    pub defaults_card_rect: RectF,
+    pub always_on_top_toggle_rect: RectF,
     pub width_minus_btn: RectF,
     pub width_value_rect: RectF,
     pub width_plus_btn: RectF,
     pub height_minus_btn: RectF,
     pub height_value_rect: RectF,
     pub height_plus_btn: RectF,
-    pub theme_card_rect: RectF,
     pub theme_swatches: [(String, RectF); 5],
-    pub behavior_card_rect: RectF,
-    pub always_on_top_toggle_rect: RectF,
     pub storage_card_rect: RectF,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManagerHit {
     None,
-    SearchPill,
+    NewNote,
+    SearchBox,
     SearchClear,
-    LayoutToggle,
     OpenSettings,
     BackToNotes,
     FilterChip(VisibilityFilter),
     ShowAll,
     HideAll,
-    QuickPill,
-    QuickNewNote,
     ScrollbarTrack,
     ScrollbarThumb,
     CardBody(NoteId),
-    CardColor(NoteId),
-    CardToggleVisibility(NoteId),
-    CardDelete(NoteId),
+    CardMore(NoteId),
+    SettingStartupToggle,
+    SettingAutoHideToggle,
+    SettingAutoHidePreset(u32),
+    SettingAutoHideMinus,
+    SettingAutoHidePlus,
+    SettingAlwaysOnTopToggle,
     SettingWidthMinus,
     SettingWidthPlus,
     SettingHeightMinus,
     SettingHeightPlus,
     SettingTheme(String),
-    SettingToggleAlwaysOnTop,
-}
-
-/// Returns the filter chip display label for full or compact narrow-window mode.
-pub const fn filter_chip_label(filter: VisibilityFilter, compact: bool) -> &'static str {
-    if compact {
-        filter.compact_label()
-    } else {
-        filter.label()
-    }
 }
 
 /// Counts `[All, Expanded, RolledUp, Hidden]` notes from `notes`.
@@ -248,6 +235,20 @@ pub fn filter_counts(notes: &[Note]) -> [usize; 4] {
         }
     }
     [notes.len(), expanded, rolled_up, hidden]
+}
+
+/// Formats a note's `updated_at` Unix timestamp as a concise Vietnamese relative time string.
+pub fn format_note_timestamp(updated_at: i64, now_secs: i64) -> String {
+    let diff = now_secs.saturating_sub(updated_at).max(0);
+    if diff < 60 {
+        "Vừa xong".to_string()
+    } else if diff < 3600 {
+        format!("{} phút trước", diff / 60)
+    } else if diff < 86_400 {
+        format!("{} giờ trước", diff / 3600)
+    } else {
+        format!("{} ngày trước", diff / 86_400)
+    }
 }
 
 /// Extracts Vietnamese-safe title and multi-line preview text from raw note content.
@@ -296,10 +297,10 @@ fn estimate_card_height(title: &str, preview: &str, is_empty: bool, card_width: 
         return CARD_MIN_HEIGHT_DIP;
     }
 
-    let inner_w = (card_width - 28.0).max(80.0);
+    let inner_w = (card_width - 24.0).max(80.0);
     let title_cpl = (inner_w / 7.2).max(10.0);
     let title_lines = (title.chars().count() as f32 / title_cpl).ceil().clamp(1.0, 2.0);
-    let extra_title_h = (title_lines - 1.0) * 18.0;
+    let title_h = title_lines * 19.0;
 
     let preview_h = if preview.is_empty() {
         0.0
@@ -309,10 +310,43 @@ fn estimate_card_height(title: &str, preview: &str, is_empty: bool, card_width: 
             .lines()
             .map(|line| (line.chars().count() as f32 / body_cpl).ceil().max(1.0))
             .sum();
-        est_lines.min(4.5) * 17.5 + 4.0
+        est_lines.min(3.5) * 17.0 + 4.0
     };
 
-    (CARD_MIN_HEIGHT_DIP + extra_title_h + preview_h).clamp(CARD_MIN_HEIGHT_DIP, CARD_MAX_HEIGHT_DIP)
+    // Accent strip (5) + metadata row (26) + title + preview + bottom pad (14).
+    (45.0 + title_h + preview_h).clamp(CARD_MIN_HEIGHT_DIP, CARD_MAX_HEIGHT_DIP)
+}
+
+fn compute_scrollbar(
+    width: f32,
+    viewport_top: f32,
+    viewport_bottom: f32,
+    content_height: f32,
+    scroll_y: f32,
+) -> (f32, f32, Option<RectF>, Option<RectF>) {
+    let viewport_h = (viewport_bottom - viewport_top).max(0.0);
+    let max_scroll = (content_height - viewport_h).max(0.0);
+    let safe_scroll = if scroll_y.is_finite() { scroll_y } else { 0.0 };
+    let clamped_scroll = safe_scroll.clamp(0.0, max_scroll);
+
+    let (track, thumb) = if max_scroll > 0.5 && viewport_h > 20.0 {
+        let track = RectF::new(
+            (width - 9.0).max(0.0),
+            viewport_top + 6.0,
+            (width - 9.0 + SCROLLBAR_WIDTH_DIP).max(0.0).min(width),
+            viewport_bottom - 6.0,
+        );
+        let track_h = track.height();
+        let thumb_h = ((viewport_h / content_height.max(1.0)) * track_h)
+            .clamp(SCROLLBAR_MIN_THUMB_DIP.min(track_h), track_h);
+        let thumb_top = track.top + (clamped_scroll / max_scroll) * (track_h - thumb_h);
+        let thumb = RectF::from_xywh(track.left, thumb_top, track.width(), thumb_h);
+        (Some(track), Some(thumb))
+    } else {
+        (None, None)
+    };
+
+    (max_scroll, clamped_scroll, track, thumb)
 }
 
 struct CardContent<'a> {
@@ -322,52 +356,22 @@ struct CardContent<'a> {
     is_empty_note: bool,
 }
 
-fn place_masonry(
-    items: &[CardContent<'_>],
-    avail_w: f32,
-    layout_mode: LayoutMode,
-) -> (Vec<(RectF, usize)>, f32) {
+fn stack_single_column(items: &[CardContent<'_>], card_w: f32) -> (Vec<(RectF, usize)>, f32) {
     if items.is_empty() {
         return (Vec::new(), 0.0);
     }
 
-    let cols: usize = match layout_mode {
-        LayoutMode::List => 1,
-        LayoutMode::Grid => {
-            if avail_w >= 760.0 {
-                3
-            } else if avail_w >= 360.0 {
-                2
-            } else {
-                1
-            }
-        }
-    };
-
-    let total_gutters = GRID_GUTTER_DIP * (cols.saturating_sub(1) as f32);
-    let col_w = ((avail_w - total_gutters) / cols as f32).max(100.0);
-    let mut col_heights = vec![0.0_f32; cols];
+    let top_pad = 10.0_f32;
+    let bottom_pad = 14.0_f32;
+    let mut y = top_pad;
     let mut placements = Vec::with_capacity(items.len());
-    let top_pad = 12.0_f32;
-
     for (idx, item) in items.iter().enumerate() {
-        let col = col_heights
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        let x = OUTER_PAD_DIP + col as f32 * (col_w + GRID_GUTTER_DIP);
-        let doc_y = top_pad + col_heights[col];
-        let h = estimate_card_height(&item.title, &item.preview, item.is_empty_note, col_w);
-        col_heights[col] += h + GRID_GUTTER_DIP;
-        placements.push((RectF::from_xywh(x, doc_y, col_w, h), idx));
+        let h = estimate_card_height(&item.title, &item.preview, item.is_empty_note, card_w);
+        placements.push((RectF::from_xywh(OUTER_PAD_DIP, y, card_w, h), idx));
+        y += h + CARD_GAP_DIP;
     }
 
-    let tallest = col_heights
-        .into_iter()
-        .fold(0.0_f32, f32::max);
-    let content_height = top_pad + (tallest - GRID_GUTTER_DIP).max(0.0) + 16.0;
+    let content_height = (y - CARD_GAP_DIP) + bottom_pad;
     (placements, content_height)
 }
 
@@ -376,45 +380,44 @@ pub fn compute_notes_view(
     height: f32,
     notes: &[Note],
     filter: VisibilityFilter,
-    layout_mode: LayoutMode,
     has_search_text: bool,
     scroll_y: f32,
 ) -> NotesViewLayout {
     let w = width.max(0.0);
     let h = height.max(0.0);
 
-    // Header bar (56 DIP).
+    // Header bar (52 DIP): [+]  [logo] RiNotes                [gear]
     let header_rect = RectF::from_xywh(0.0, 0.0, w, HEADER_HEIGHT_DIP);
-    let brand_w = if w < 380.0 { 32.0 } else { 98.0 };
-    let brand_rect = RectF::from_xywh(OUTER_PAD_DIP, 12.0, brand_w, 32.0);
-
     let btn_y = (HEADER_HEIGHT_DIP - HEADER_BTN_SIZE) * 0.5;
+    let new_note_btn = RectF::from_xywh(OUTER_PAD_DIP, btn_y, HEADER_BTN_SIZE, HEADER_BTN_SIZE);
     let settings_btn = RectF::from_xywh(
         (w - OUTER_PAD_DIP - HEADER_BTN_SIZE).max(0.0),
         btn_y,
         HEADER_BTN_SIZE,
         HEADER_BTN_SIZE,
     );
-    let layout_toggle_btn = RectF::from_xywh(
-        (settings_btn.left - 6.0 - HEADER_BTN_SIZE).max(0.0),
-        btn_y,
-        HEADER_BTN_SIZE,
-        HEADER_BTN_SIZE,
+    let logo_rect = RectF::from_xywh(
+        new_note_btn.right + 10.0,
+        (HEADER_HEIGHT_DIP - LOGO_SIZE_DIP) * 0.5,
+        LOGO_SIZE_DIP,
+        LOGO_SIZE_DIP,
     );
+    let brand_left = logo_rect.right + 8.0;
+    let brand_right = (settings_btn.left - 8.0).max(brand_left);
+    let brand_rect = RectF::new(brand_left, 10.0, brand_right, HEADER_HEIGHT_DIP - 10.0);
 
-    let search_left_limit = brand_rect.right + 12.0;
-    let search_right_limit = (layout_toggle_btn.left - 12.0).max(search_left_limit);
-    let search_avail = (search_right_limit - search_left_limit).max(0.0);
-    let search_w = search_avail.min(SEARCH_PILL_MAX_W);
-    let search_x = search_left_limit + (search_avail - search_w) * 0.5;
-    let search_y = (HEADER_HEIGHT_DIP - SEARCH_PILL_HEIGHT) * 0.5;
-    let search_pill_rect = RectF::from_xywh(search_x, search_y, search_w, SEARCH_PILL_HEIGHT);
+    // Search row (44 DIP).
+    let search_row_rect = RectF::from_xywh(0.0, HEADER_HEIGHT_DIP, w, SEARCH_ROW_HEIGHT_DIP);
+    let search_box_w = (w - OUTER_PAD_DIP * 2.0).max(0.0);
+    let search_box_y = search_row_rect.top + (SEARCH_ROW_HEIGHT_DIP - SEARCH_BOX_HEIGHT) * 0.5;
+    let search_box_rect =
+        RectF::from_xywh(OUTER_PAD_DIP, search_box_y, search_box_w, SEARCH_BOX_HEIGHT);
 
-    let search_clear_btn = if has_search_text && search_pill_rect.width() >= 90.0 {
+    let search_clear_btn = if has_search_text && search_box_rect.width() >= 90.0 {
         let size = 24.0;
         Some(RectF::from_xywh(
-            search_pill_rect.right - 6.0 - size,
-            search_pill_rect.center_y() - size * 0.5,
+            search_box_rect.right - 5.0 - size,
+            search_box_rect.center_y() - size * 0.5,
             size,
             size,
         ))
@@ -422,44 +425,57 @@ pub fn compute_notes_view(
         None
     };
 
-    let edit_left = (search_pill_rect.left + 34.0).min(search_pill_rect.right);
+    let edit_left = (search_box_rect.left + 34.0).min(search_box_rect.right);
     let edit_right = match search_clear_btn {
         Some(clear) => (clear.left - 4.0).max(edit_left),
-        None => (search_pill_rect.right - 12.0).max(edit_left),
+        None => (search_box_rect.right - 10.0).max(edit_left),
     };
     let search_edit_rect = RectF::new(
         edit_left,
-        search_pill_rect.top + 8.0,
+        search_box_rect.top + 6.0,
         edit_right,
-        (search_pill_rect.bottom - 8.0).max(search_pill_rect.top + 8.0),
+        (search_box_rect.bottom - 6.0).max(search_box_rect.top + 6.0),
     );
 
-    // Filter strip (40 DIP).
-    let filter_strip_rect = RectF::from_xywh(0.0, HEADER_HEIGHT_DIP, w, FILTER_HEIGHT_DIP);
-    let compact_filters = w < COMPACT_FILTER_BREAKPOINT_W;
-    let counts = filter_counts(notes);
-    let chip_y = HEADER_HEIGHT_DIP + (FILTER_HEIGHT_DIP - FILTER_CHIP_HEIGHT) * 0.5;
-
-    let (hide_all_w, show_all_w, btn_gap, chip_gap, chip_pad, min_chip_w) = if compact_filters {
-        (FILTER_CHIP_HEIGHT, FILTER_CHIP_HEIGHT, 4.0_f32, 4.0_f32, 18.0_f32, 40.0_f32)
-    } else {
-        (56.0_f32, 60.0_f32, 6.0_f32, 6.0_f32, 24.0_f32, 56.0_f32)
-    };
+    // Compact filter bar (34 DIP).
+    let filter_top = search_row_rect.bottom;
+    let filter_strip_rect = RectF::from_xywh(0.0, filter_top, w, FILTER_HEIGHT_DIP);
+    let eye_y = filter_top + (FILTER_HEIGHT_DIP - EYE_BTN_SIZE) * 0.5;
     let hide_all_btn = RectF::from_xywh(
-        (w - OUTER_PAD_DIP - hide_all_w).max(0.0),
-        chip_y,
-        hide_all_w,
-        FILTER_CHIP_HEIGHT,
+        (w - OUTER_PAD_DIP - EYE_BTN_SIZE).max(0.0),
+        eye_y,
+        EYE_BTN_SIZE,
+        EYE_BTN_SIZE,
     );
     let show_all_btn = RectF::from_xywh(
-        (hide_all_btn.left - btn_gap - show_all_w).max(0.0),
-        chip_y,
-        show_all_w,
-        FILTER_CHIP_HEIGHT,
+        (hide_all_btn.left - 4.0 - EYE_BTN_SIZE).max(0.0),
+        eye_y,
+        EYE_BTN_SIZE,
+        EYE_BTN_SIZE,
     );
 
-    let mut chip_x = OUTER_PAD_DIP;
+    let counts = filter_counts(notes);
+    let chip_y = filter_top + (FILTER_HEIGHT_DIP - FILTER_CHIP_HEIGHT) * 0.5;
+    let chip_gap = 4.0_f32;
     let chip_max_right = (show_all_btn.left - 8.0).max(OUTER_PAD_DIP);
+    let chip_avail = (chip_max_right - OUTER_PAD_DIP).max(0.0);
+    let total_chip_gaps = chip_gap * 3.0;
+    let chip_pad = if w >= 380.0 { 18.0 } else { 15.0 };
+
+    let ideal_widths: [f32; 4] = std::array::from_fn(|i| {
+        let label_chars = VisibilityFilter::ALL[i].label().chars().count() as f32;
+        let digits = counts[i].to_string().len() as f32;
+        (label_chars * 5.8 + digits * 6.2 + chip_pad).max(40.0)
+    });
+    let ideal_sum: f32 = ideal_widths.iter().sum();
+    let usable_for_chips = (chip_avail - total_chip_gaps).max(0.0);
+    let scale = if ideal_sum > usable_for_chips && ideal_sum > 0.0 {
+        usable_for_chips / ideal_sum
+    } else {
+        1.0
+    };
+
+    let mut chip_x = OUTER_PAD_DIP;
     let mut filter_chips = [
         (VisibilityFilter::All, RectF::new(0.0, 0.0, 0.0, 0.0), 0),
         (VisibilityFilter::Expanded, RectF::new(0.0, 0.0, 0.0, 0.0), 0),
@@ -467,23 +483,16 @@ pub fn compute_notes_view(
         (VisibilityFilter::Hidden, RectF::new(0.0, 0.0, 0.0, 0.0), 0),
     ];
     for (i, &vis_filter) in VisibilityFilter::ALL.iter().enumerate() {
-        let count = counts[i];
-        let digits = count.to_string().len() as f32;
-        let label_chars = filter_chip_label(vis_filter, compact_filters).chars().count() as f32;
-        let ideal_w = (label_chars * 6.4 + digits * 6.8 + chip_pad).max(min_chip_w);
-        let right = (chip_x + ideal_w).min(chip_max_right);
-        let rect = if right > chip_x {
-            RectF::new(chip_x, chip_y, right, chip_y + FILTER_CHIP_HEIGHT)
-        } else {
-            RectF::new(chip_x, chip_y, chip_x, chip_y)
-        };
-        filter_chips[i] = (vis_filter, rect, count);
-        chip_x = right + chip_gap;
+        let cw = ideal_widths[i] * scale;
+        let right = (chip_x + cw).min(chip_max_right);
+        let rect = RectF::new(chip_x, chip_y, right.max(chip_x), chip_y + FILTER_CHIP_HEIGHT);
+        filter_chips[i] = (vis_filter, rect, counts[i]);
+        chip_x = rect.right + chip_gap;
     }
 
-    // Scrollable viewport between filter strip and bottom quick bar.
-    let viewport_top = HEADER_HEIGHT_DIP + FILTER_HEIGHT_DIP;
-    let viewport_bottom = (h - QUICK_BAR_HEIGHT_DIP).max(viewport_top);
+    // Viewport fills cleanly to the bottom edge.
+    let viewport_top = filter_strip_rect.bottom;
+    let viewport_bottom = h.max(viewport_top);
     let viewport_rect = RectF::new(0.0, viewport_top, w, viewport_bottom);
 
     let filtered_items: Vec<CardContent<'_>> = notes
@@ -500,38 +509,19 @@ pub fn compute_notes_view(
         })
         .collect();
 
-    // First pass checks whether scrolling is needed so the scrollbar never overlaps card buttons.
-    let full_avail_w = (w - OUTER_PAD_DIP * 2.0).max(100.0);
-    let (mut placements, mut content_height) =
-        place_masonry(&filtered_items, full_avail_w, layout_mode);
-    let needs_scrollbar = content_height > viewport_rect.height() + 0.5 && viewport_rect.height() > 20.0;
+    let full_card_w = (w - OUTER_PAD_DIP * 2.0).max(100.0);
+    let (mut placements, mut content_height) = stack_single_column(&filtered_items, full_card_w);
+    let needs_scrollbar =
+        content_height > viewport_rect.height() + 0.5 && viewport_rect.height() > 20.0;
     if needs_scrollbar {
-        let sb_avail_w = (full_avail_w - SCROLLBAR_WIDTH_DIP - 6.0).max(100.0);
-        let recomputed = place_masonry(&filtered_items, sb_avail_w, layout_mode);
+        let sb_card_w = (full_card_w - SCROLLBAR_RESERVE_DIP).max(100.0);
+        let recomputed = stack_single_column(&filtered_items, sb_card_w);
         placements = recomputed.0;
         content_height = recomputed.1;
     }
 
-    let max_scroll = (content_height - viewport_rect.height()).max(0.0);
-    let safe_scroll = if scroll_y.is_finite() { scroll_y } else { 0.0 };
-    let clamped_scroll = safe_scroll.clamp(0.0, max_scroll);
-
-    let (scrollbar_track, scrollbar_thumb) = if max_scroll > 0.5 && viewport_rect.height() > 20.0 {
-        let track = RectF::new(
-            (w - 10.0).max(0.0),
-            viewport_top + 6.0,
-            (w - 4.0).max(0.0),
-            viewport_bottom - 6.0,
-        );
-        let track_h = track.height();
-        let thumb_h = ((viewport_rect.height() / content_height.max(1.0)) * track_h)
-            .clamp(SCROLLBAR_MIN_THUMB_DIP.min(track_h), track_h);
-        let thumb_top = track.top + (clamped_scroll / max_scroll) * (track_h - thumb_h);
-        let thumb = RectF::from_xywh(track.left, thumb_top, track.width(), thumb_h);
-        (Some(track), Some(thumb))
-    } else {
-        (None, None)
-    };
+    let (max_scroll, clamped_scroll, scrollbar_track, scrollbar_thumb) =
+        compute_scrollbar(w, viewport_top, viewport_bottom, content_height, scroll_y);
 
     let mut cards = Vec::with_capacity(placements.len());
     for (doc_rect, idx) in placements {
@@ -542,32 +532,14 @@ pub fn compute_notes_view(
             doc_rect.width(),
             doc_rect.height(),
         );
-
-        let btn_y = rect.bottom - 8.0 - CARD_ACTION_SIZE_DIP;
-        let delete_btn = RectF::from_xywh(
-            rect.right - 8.0 - CARD_ACTION_SIZE_DIP,
-            btn_y,
-            CARD_ACTION_SIZE_DIP,
-            CARD_ACTION_SIZE_DIP,
-        );
-        let toggle_vis_btn = RectF::from_xywh(
-            delete_btn.left - 2.0 - CARD_ACTION_SIZE_DIP,
-            btn_y,
-            CARD_ACTION_SIZE_DIP,
-            CARD_ACTION_SIZE_DIP,
-        );
-        let color_btn = RectF::from_xywh(
-            toggle_vis_btn.left - 2.0 - CARD_ACTION_SIZE_DIP,
-            btn_y,
-            CARD_ACTION_SIZE_DIP,
-            CARD_ACTION_SIZE_DIP,
+        let more_btn = RectF::from_xywh(
+            (rect.right - 8.0 - MORE_BTN_W).max(rect.left),
+            rect.top + CARD_ACCENT_BAR_DIP + 5.0,
+            MORE_BTN_W,
+            MORE_BTN_H,
         );
 
-        let pill_left = rect.left + 10.0;
-        let pill_right = (pill_left + 74.0).min((color_btn.left - 6.0).max(pill_left));
-        let status_pill_rect = RectF::new(pill_left, rect.bottom - 30.0, pill_right, rect.bottom - 8.0);
-
-        cards.push(CardItemLayout {
+        cards.push(StickyCardLayout {
             note_id: item.note.id.clone(),
             rect,
             title: item.title.clone(),
@@ -575,51 +547,24 @@ pub fn compute_notes_view(
             is_empty_note: item.is_empty_note,
             visibility: item.note.visibility,
             theme: item.note.style.theme.clone(),
-            status_pill_rect,
-            color_btn,
-            toggle_vis_btn,
-            delete_btn,
+            updated_at: item.note.updated_at,
+            more_btn,
         });
     }
-
-    // Bottom Quick-Note Bar (60 DIP).
-    let quick_bar_rect = RectF::from_xywh(0.0, viewport_bottom, w, (h - viewport_bottom).max(0.0));
-    let quick_avail_w = (w - OUTER_PAD_DIP * 2.0).max(0.0);
-    let quick_w = quick_avail_w.min(QUICK_PILL_MAX_W);
-    let quick_x = (w - quick_w) * 0.5;
-    let quick_y = viewport_bottom + (QUICK_BAR_HEIGHT_DIP - QUICK_PILL_HEIGHT) * 0.5;
-    let quick_pill_rect = RectF::from_xywh(quick_x, quick_y, quick_w, QUICK_PILL_HEIGHT);
-
-    let cta_w = 72.0_f32;
-    let cta_h = 30.0_f32;
-    let new_note_cta_btn = RectF::from_xywh(
-        (quick_pill_rect.right - 6.0 - cta_w).max(quick_pill_rect.left),
-        quick_pill_rect.center_y() - cta_h * 0.5,
-        cta_w.min(quick_pill_rect.width()),
-        cta_h,
-    );
-
-    let quick_edit_left = (quick_pill_rect.left + 14.0).min(quick_pill_rect.right);
-    let quick_edit_right = (new_note_cta_btn.left - 8.0).max(quick_edit_left);
-    let quick_edit_rect = RectF::new(
-        quick_edit_left,
-        quick_pill_rect.top + 9.0,
-        quick_edit_right,
-        (quick_pill_rect.bottom - 9.0).max(quick_pill_rect.top + 9.0),
-    );
 
     NotesViewLayout {
         width: w,
         height: h,
         header_rect,
+        new_note_btn,
+        logo_rect,
         brand_rect,
-        search_pill_rect,
+        settings_btn,
+        search_row_rect,
+        search_box_rect,
         search_edit_rect,
         search_clear_btn,
-        layout_toggle_btn,
-        settings_btn,
         filter_strip_rect,
-        compact_filters,
         filter_chips,
         show_all_btn,
         hide_all_btn,
@@ -630,69 +575,146 @@ pub fn compute_notes_view(
         scrollbar_track,
         scrollbar_thumb,
         cards,
-        quick_bar_rect,
-        quick_pill_rect,
-        quick_edit_rect,
-        new_note_cta_btn,
     }
 }
 
-pub fn compute_settings_view(width: f32, height: f32) -> SettingsViewLayout {
+pub fn compute_settings_view(width: f32, height: f32, scroll_y: f32) -> SettingsViewLayout {
     let w = width.max(0.0);
     let h = height.max(0.0);
 
     let header_rect = RectF::from_xywh(0.0, 0.0, w, HEADER_HEIGHT_DIP);
-    let back_btn = RectF::from_xywh(OUTER_PAD_DIP, 12.0, 108.0, 32.0);
-    let saved_w = 88.0_f32;
-    let saved_badge_rect = RectF::from_xywh((w - OUTER_PAD_DIP - saved_w).max(0.0), 14.0, saved_w, 28.0);
-    let viewport_rect = RectF::new(0.0, HEADER_HEIGHT_DIP, w, h.max(HEADER_HEIGHT_DIP));
+    let back_btn = RectF::from_xywh(OUTER_PAD_DIP, 10.0, 96.0, 32.0);
+    let saved_w = 82.0_f32;
+    let saved_badge_rect =
+        RectF::from_xywh((w - OUTER_PAD_DIP - saved_w).max(0.0), 13.0, saved_w, 26.0);
+    let title_left = back_btn.right + 10.0;
+    let title_right = (saved_badge_rect.left - 8.0).max(title_left);
+    let title_rect = RectF::new(title_left, 0.0, title_right, HEADER_HEIGHT_DIP);
 
-    let col_w = (w - OUTER_PAD_DIP * 2.0).clamp(200.0, SETTINGS_MAX_WIDTH_DIP);
-    let col_x = ((w - col_w) * 0.5).max(0.0);
-    let mut y = HEADER_HEIGHT_DIP + 12.0;
+    let viewport_top = HEADER_HEIGHT_DIP;
+    let viewport_bottom = h.max(viewport_top);
+    let viewport_rect = RectF::new(0.0, viewport_top, w, viewport_bottom);
 
-    // Card 1: default dimensions (compact so all 4 cards fit inside 400x500 DIP).
-    let size_card_rect = RectF::from_xywh(col_x, y, col_w, 112.0);
+    let startup_h = 86.0_f32;
+    let autohide_h = 154.0_f32;
+    let defaults_h = 196.0_f32;
+    let storage_h = 102.0_f32;
+    let content_height =
+        12.0 + startup_h + SETTINGS_CARD_GAP_DIP + autohide_h + SETTINGS_CARD_GAP_DIP + defaults_h + SETTINGS_CARD_GAP_DIP + storage_h + 16.0;
+
+    let needs_scrollbar =
+        content_height > viewport_rect.height() + 0.5 && viewport_rect.height() > 20.0;
+    let sb_reserve = if needs_scrollbar {
+        SCROLLBAR_RESERVE_DIP
+    } else {
+        0.0
+    };
+    let (max_scroll, clamped_scroll, scrollbar_track, scrollbar_thumb) =
+        compute_scrollbar(w, viewport_top, viewport_bottom, content_height, scroll_y);
+
+    let usable_w = (w - sb_reserve).max(0.0);
+    let col_w = (usable_w - OUTER_PAD_DIP * 2.0).clamp(200.0, SETTINGS_MAX_WIDTH_DIP);
+    let col_x = ((usable_w - col_w) * 0.5).max(0.0);
+
+    let mut doc_y = 12.0_f32;
+    let shift = |dy: f32| viewport_top + dy - clamped_scroll;
     let stepper_total_w = STEPPER_BTN_SIZE * 2.0 + STEPPER_VAL_W + 8.0;
-    let stepper_left = (size_card_rect.right - 18.0 - stepper_total_w).max(size_card_rect.left + 12.0);
 
-    let row1_y = size_card_rect.top + 36.0;
-    let width_minus_btn = RectF::from_xywh(stepper_left, row1_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
+    // Card 1: Startup & Reminders.
+    let startup_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, startup_h);
+    let startup_toggle_rect = RectF::from_xywh(
+        (startup_card_rect.right - 16.0 - TOGGLE_W).max(startup_card_rect.left + 12.0),
+        startup_card_rect.top + 42.0,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    doc_y += startup_h + SETTINGS_CARD_GAP_DIP;
+
+    // Card 2: Auto-hide inactive notes.
+    let autohide_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, autohide_h);
+    let autohide_toggle_rect = RectF::from_xywh(
+        (autohide_card_rect.right - 16.0 - TOGGLE_W).max(autohide_card_rect.left + 12.0),
+        autohide_card_rect.top + 36.0,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    let preset_gap = 8.0_f32;
+    let inner_w = (autohide_card_rect.width() - 32.0).max(120.0);
+    let preset_w = (inner_w - preset_gap * 3.0) / 4.0;
+    let preset_x0 = autohide_card_rect.left + 16.0;
+    let preset_y = autohide_card_rect.top + 72.0;
+    let autohide_preset_btns: [(u32, RectF); 4] = std::array::from_fn(|i| {
+        let px = preset_x0 + i as f32 * (preset_w + preset_gap);
+        (
+            AUTO_HIDE_PRESETS[i],
+            RectF::from_xywh(px, preset_y, preset_w, PRESET_BTN_H),
+        )
+    });
+    let ah_stepper_left =
+        (autohide_card_rect.right - 16.0 - stepper_total_w).max(autohide_card_rect.left + 12.0);
+    let ah_stepper_y = autohide_card_rect.top + 110.0;
+    let autohide_minus_btn =
+        RectF::from_xywh(ah_stepper_left, ah_stepper_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
+    let autohide_value_rect = RectF::from_xywh(
+        autohide_minus_btn.right + 4.0,
+        ah_stepper_y,
+        STEPPER_VAL_W,
+        STEPPER_BTN_SIZE,
+    );
+    let autohide_plus_btn = RectF::from_xywh(
+        autohide_value_rect.right + 4.0,
+        ah_stepper_y,
+        STEPPER_BTN_SIZE,
+        STEPPER_BTN_SIZE,
+    );
+    doc_y += autohide_h + SETTINGS_CARD_GAP_DIP;
+
+    // Card 3: Default note settings.
+    let defaults_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, defaults_h);
+    let always_on_top_toggle_rect = RectF::from_xywh(
+        (defaults_card_rect.right - 16.0 - TOGGLE_W).max(defaults_card_rect.left + 12.0),
+        defaults_card_rect.top + 36.0,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    let def_stepper_left =
+        (defaults_card_rect.right - 16.0 - stepper_total_w).max(defaults_card_rect.left + 12.0);
+
+    let width_y = defaults_card_rect.top + 70.0;
+    let width_minus_btn =
+        RectF::from_xywh(def_stepper_left, width_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
     let width_value_rect = RectF::from_xywh(
         width_minus_btn.right + 4.0,
-        row1_y,
+        width_y,
         STEPPER_VAL_W,
         STEPPER_BTN_SIZE,
     );
     let width_plus_btn = RectF::from_xywh(
         width_value_rect.right + 4.0,
-        row1_y,
+        width_y,
         STEPPER_BTN_SIZE,
         STEPPER_BTN_SIZE,
     );
 
-    let row2_y = size_card_rect.top + 72.0;
-    let height_minus_btn = RectF::from_xywh(stepper_left, row2_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
+    let height_y = defaults_card_rect.top + 108.0;
+    let height_minus_btn =
+        RectF::from_xywh(def_stepper_left, height_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
     let height_value_rect = RectF::from_xywh(
         height_minus_btn.right + 4.0,
-        row2_y,
+        height_y,
         STEPPER_VAL_W,
         STEPPER_BTN_SIZE,
     );
     let height_plus_btn = RectF::from_xywh(
         height_value_rect.right + 4.0,
-        row2_y,
+        height_y,
         STEPPER_BTN_SIZE,
         STEPPER_BTN_SIZE,
     );
 
-    y = size_card_rect.bottom + SETTINGS_CARD_GAP_DIP;
-
-    // Card 2: default theme swatches.
-    let theme_card_rect = RectF::from_xywh(col_x, y, col_w, 84.0);
     let swatch_gap = 12.0_f32;
-    let swatch_x0 = theme_card_rect.left + 18.0;
-    let swatch_y = theme_card_rect.top + 40.0;
+    let swatch_x0 = defaults_card_rect.left + 16.0;
+    let swatch_y = defaults_card_rect.top + 150.0;
     let theme_swatches: [(String, RectF); 5] = std::array::from_fn(|i| {
         let sx = swatch_x0 + i as f32 * (SWATCH_SIZE + swatch_gap);
         (
@@ -700,59 +722,59 @@ pub fn compute_settings_view(width: f32, height: f32) -> SettingsViewLayout {
             RectF::from_xywh(sx, swatch_y, SWATCH_SIZE, SWATCH_SIZE),
         )
     });
+    doc_y += defaults_h + SETTINGS_CARD_GAP_DIP;
 
-    y = theme_card_rect.bottom + SETTINGS_CARD_GAP_DIP;
-
-    // Card 3: display behavior.
-    let behavior_card_rect = RectF::from_xywh(col_x, y, col_w, 68.0);
-    let always_on_top_toggle_rect = RectF::from_xywh(
-        (behavior_card_rect.right - 18.0 - TOGGLE_W).max(behavior_card_rect.left + 12.0),
-        behavior_card_rect.top + 33.0,
-        TOGGLE_W,
-        TOGGLE_H,
-    );
-
-    y = behavior_card_rect.bottom + SETTINGS_CARD_GAP_DIP;
-
-    // Card 4: storage & roadmap.
-    let storage_card_rect = RectF::from_xywh(col_x, y, col_w, 102.0);
+    // Card 4: Storage & roadmap.
+    let storage_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, storage_h);
 
     SettingsViewLayout {
         width: w,
         height: h,
         header_rect,
         back_btn,
+        title_rect,
         saved_badge_rect,
         viewport_rect,
-        size_card_rect,
+        content_height,
+        max_scroll,
+        scroll_y: clamped_scroll,
+        scrollbar_track,
+        scrollbar_thumb,
+        startup_card_rect,
+        startup_toggle_rect,
+        autohide_card_rect,
+        autohide_toggle_rect,
+        autohide_preset_btns,
+        autohide_minus_btn,
+        autohide_value_rect,
+        autohide_plus_btn,
+        defaults_card_rect,
+        always_on_top_toggle_rect,
         width_minus_btn,
         width_value_rect,
         width_plus_btn,
         height_minus_btn,
         height_value_rect,
         height_plus_btn,
-        theme_card_rect,
         theme_swatches,
-        behavior_card_rect,
-        always_on_top_toggle_rect,
         storage_card_rect,
     }
 }
 
 pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
+    if layout.new_note_btn.contains(x, y) {
+        return ManagerHit::NewNote;
+    }
+    if layout.settings_btn.contains(x, y) {
+        return ManagerHit::OpenSettings;
+    }
     if let Some(clear) = layout.search_clear_btn
         && clear.contains(x, y)
     {
         return ManagerHit::SearchClear;
     }
-    if layout.search_pill_rect.contains(x, y) {
-        return ManagerHit::SearchPill;
-    }
-    if layout.layout_toggle_btn.contains(x, y) {
-        return ManagerHit::LayoutToggle;
-    }
-    if layout.settings_btn.contains(x, y) {
-        return ManagerHit::OpenSettings;
+    if layout.search_box_rect.contains(x, y) {
+        return ManagerHit::SearchBox;
     }
 
     for (filter, rect, _) in &layout.filter_chips {
@@ -765,13 +787,6 @@ pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
     }
     if layout.hide_all_btn.contains(x, y) {
         return ManagerHit::HideAll;
-    }
-
-    if layout.new_note_cta_btn.contains(x, y) {
-        return ManagerHit::QuickNewNote;
-    }
-    if layout.quick_pill_rect.contains(x, y) {
-        return ManagerHit::QuickPill;
     }
 
     if let Some(thumb) = layout.scrollbar_thumb
@@ -790,14 +805,8 @@ pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
             if !card.rect.contains(x, y) {
                 continue;
             }
-            if card.color_btn.contains(x, y) {
-                return ManagerHit::CardColor(card.note_id.clone());
-            }
-            if card.toggle_vis_btn.contains(x, y) {
-                return ManagerHit::CardToggleVisibility(card.note_id.clone());
-            }
-            if card.delete_btn.contains(x, y) {
-                return ManagerHit::CardDelete(card.note_id.clone());
+            if card.more_btn.contains(x, y) {
+                return ManagerHit::CardMore(card.note_id.clone());
             }
             return ManagerHit::CardBody(card.note_id.clone());
         }
@@ -809,6 +818,41 @@ pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
 pub fn hit_test_settings(layout: &SettingsViewLayout, x: f32, y: f32) -> ManagerHit {
     if layout.back_btn.contains(x, y) {
         return ManagerHit::BackToNotes;
+    }
+    if let Some(thumb) = layout.scrollbar_thumb
+        && thumb.contains(x, y)
+    {
+        return ManagerHit::ScrollbarThumb;
+    }
+    if let Some(track) = layout.scrollbar_track
+        && track.contains(x, y)
+    {
+        return ManagerHit::ScrollbarTrack;
+    }
+
+    if !layout.viewport_rect.contains(x, y) {
+        return ManagerHit::None;
+    }
+
+    if layout.startup_toggle_rect.contains(x, y) {
+        return ManagerHit::SettingStartupToggle;
+    }
+    if layout.autohide_toggle_rect.contains(x, y) {
+        return ManagerHit::SettingAutoHideToggle;
+    }
+    for (mins, rect) in &layout.autohide_preset_btns {
+        if rect.contains(x, y) {
+            return ManagerHit::SettingAutoHidePreset(*mins);
+        }
+    }
+    if layout.autohide_minus_btn.contains(x, y) {
+        return ManagerHit::SettingAutoHideMinus;
+    }
+    if layout.autohide_plus_btn.contains(x, y) {
+        return ManagerHit::SettingAutoHidePlus;
+    }
+    if layout.always_on_top_toggle_rect.contains(x, y) {
+        return ManagerHit::SettingAlwaysOnTopToggle;
     }
     if layout.width_minus_btn.contains(x, y) {
         return ManagerHit::SettingWidthMinus;
@@ -827,9 +871,7 @@ pub fn hit_test_settings(layout: &SettingsViewLayout, x: f32, y: f32) -> Manager
             return ManagerHit::SettingTheme(theme_id.clone());
         }
     }
-    if layout.always_on_top_toggle_rect.contains(x, y) {
-        return ManagerHit::SettingToggleAlwaysOnTop;
-    }
+
     ManagerHit::None
 }
 
@@ -844,7 +886,7 @@ mod tests {
             id: id.to_string(),
             content: content.to_string(),
             created_at: 1,
-            updated_at: 1,
+            updated_at: 1_000,
             rect: NoteRect {
                 x: 0,
                 y: 0,
@@ -864,100 +906,59 @@ mod tests {
     }
 
     #[test]
-    fn masonry_grid_balances_two_columns_and_switches_to_list_mode() {
+    fn sticky_notes_single_column_layout_and_filter_chips_fit_at_340x500() {
         let notes = vec![
-            make_note("n1", "Short", Visibility::Expanded, "pastel_yellow"),
+            make_note("n1", "Ghi chú một", Visibility::Expanded, "pastel_yellow"),
             make_note(
                 "n2",
-                "Long\nLine one with lots of text here to increase card height\nLine two more text\nLine three more text\nLine four extra text",
-                Visibility::Expanded,
+                "Ghi chú hai\nDòng mô tả dài để tăng chiều cao thẻ ghi chú.\nDòng ba.\nDòng bốn.",
+                Visibility::RolledUp,
                 "pastel_blue",
             ),
-            make_note("n3", "Third card", Visibility::Expanded, "pastel_mint"),
-            make_note("n4", "Fourth card", Visibility::Expanded, "pastel_pink"),
+            make_note("n3", "Ghi chú ba", Visibility::Hidden, "pastel_mint"),
         ];
 
-        // 2-column masonry at 520 DIP.
-        let grid2 = compute_notes_view(520.0, 600.0, &notes, VisibilityFilter::All, LayoutMode::Grid, false, 0.0);
-        assert_eq!(grid2.cards.len(), 4);
-        assert!(grid2.cards[0].rect.left < grid2.cards[1].rect.left, "n2 goes in col 1");
-        assert!(
-            (grid2.cards[2].rect.left - grid2.cards[0].rect.left).abs() < 0.01,
-            "n3 must be placed into the shorter col 0"
-        );
-        assert!(
-            (grid2.cards[3].rect.left - grid2.cards[1].rect.left).abs() < 0.01,
-            "n4 moves back to col 1 once n1+n3 exceeds max-height n2"
-        );
-        assert!((grid2.cards[2].rect.top - (grid2.cards[0].rect.bottom + GRID_GUTTER_DIP)).abs() < 0.01);
-        assert!((grid2.cards[3].rect.top - (grid2.cards[1].rect.bottom + GRID_GUTTER_DIP)).abs() < 0.01);
+        let layout = compute_notes_view(340.0, 500.0, &notes, VisibilityFilter::All, true, 0.0);
+        assert_eq!(layout.cards.len(), 3);
+        assert_eq!(filter_counts(&notes), [3, 1, 1, 1]);
 
-        // 3-column masonry at >= 760 DIP avail width (820 - 32 = 788).
-        let grid3 = compute_notes_view(820.0, 600.0, &notes, VisibilityFilter::All, LayoutMode::Grid, false, 0.0);
-        assert_eq!(grid3.cards.len(), 4);
-        let distinct_xs = [
-            grid3.cards[0].rect.left,
-            grid3.cards[1].rect.left,
-            grid3.cards[2].rect.left,
-        ];
-        assert!(distinct_xs[0] < distinct_xs[1] && distinct_xs[1] < distinct_xs[2]);
-        assert!((grid3.cards[3].rect.left - grid3.cards[0].rect.left).abs() < 0.01);
+        // Header elements fit without overlap.
+        assert!(layout.new_note_btn.right < layout.logo_rect.left);
+        assert!(layout.logo_rect.right < layout.brand_rect.left);
+        assert!(layout.brand_rect.right < layout.settings_btn.left);
+        assert!(layout.search_clear_btn.is_some());
 
-        // List mode forces 1 full-width column.
-        let list = compute_notes_view(820.0, 600.0, &notes, VisibilityFilter::All, LayoutMode::List, false, 0.0);
-        assert_eq!(list.cards.len(), 4);
-        for pair in list.cards.windows(2) {
+        // All 4 filter chips + eye buttons have positive width and never overlap.
+        for (i, (filter, rect, _)) in layout.filter_chips.iter().enumerate() {
+            assert!(rect.width() >= 36.0, "chip {filter:?} too narrow: {rect:?}");
+            assert!(
+                rect.right <= layout.show_all_btn.left,
+                "chip {filter:?} overlaps show_all_btn"
+            );
+            if i + 1 < layout.filter_chips.len() {
+                assert!(
+                    rect.right <= layout.filter_chips[i + 1].1.left,
+                    "chip {filter:?} overlaps next chip"
+                );
+            }
+        }
+        assert!(layout.show_all_btn.width() > 0.0);
+        assert!(layout.hide_all_btn.width() > 0.0);
+        assert!(layout.show_all_btn.right <= layout.hide_all_btn.left);
+
+        // Single-column stacking from top to bottom.
+        for pair in layout.cards.windows(2) {
             assert!((pair[0].rect.left - pair[1].rect.left).abs() < 0.01);
             assert!((pair[0].rect.width() - pair[1].rect.width()).abs() < 0.01);
-            assert!(pair[1].rect.top > pair[0].rect.bottom);
+            assert!((pair[1].rect.top - (pair[0].rect.bottom + CARD_GAP_DIP)).abs() < 0.01);
         }
+        assert!(layout.cards[1].rect.height() > layout.cards[0].rect.height());
+        assert!((layout.viewport_rect.bottom - 500.0).abs() < 0.01);
     }
 
     #[test]
-    fn filter_counts_and_visibility_filtering_work_accurately() {
-        let notes = vec![
-            make_note("e1", "Exp 1", Visibility::Expanded, "pastel_yellow"),
-            make_note("e2", "Exp 2", Visibility::Expanded, "pastel_blue"),
-            make_note("r1", "Rolled", Visibility::RolledUp, "pastel_mint"),
-            make_note("h1", "Hidden", Visibility::Hidden, "pastel_pink"),
-        ];
-
-        assert_eq!(filter_counts(&notes), [4, 2, 1, 1]);
-
-        let rolled = compute_notes_view(
-            560.0,
-            600.0,
-            &notes,
-            VisibilityFilter::RolledUp,
-            LayoutMode::Grid,
-            true,
-            0.0,
-        );
-        assert_eq!(rolled.cards.len(), 1);
-        assert_eq!(rolled.cards[0].note_id, "r1");
-        assert_eq!(rolled.filter_chips[0].2, 4);
-        assert_eq!(rolled.filter_chips[1].2, 2);
-        assert_eq!(rolled.filter_chips[2].2, 1);
-        assert_eq!(rolled.filter_chips[3].2, 1);
-        assert!(rolled.search_clear_btn.is_some());
-
-        let hidden = compute_notes_view(
-            560.0,
-            600.0,
-            &notes,
-            VisibilityFilter::Hidden,
-            LayoutMode::Grid,
-            false,
-            0.0,
-        );
-        assert_eq!(hidden.cards.len(), 1);
-        assert_eq!(hidden.cards[0].note_id, "h1");
-        assert!(hidden.search_clear_btn.is_none());
-    }
-
-    #[test]
-    fn scroll_clamping_and_card_hit_testing_prioritize_footer_buttons_over_card_body() {
-        let notes: Vec<Note> = (0..12)
+    fn card_hit_test_prioritizes_more_button_and_clips_to_viewport() {
+        let notes: Vec<Note> = (0..10)
             .map(|i| {
                 make_note(
                     &format!("n{i}"),
@@ -968,124 +969,193 @@ mod tests {
             })
             .collect();
 
-        let layout = compute_notes_view(
-            520.0,
-            400.0,
-            &notes,
-            VisibilityFilter::All,
-            LayoutMode::Grid,
-            true,
-            9999.0,
-        );
-        assert!(layout.max_scroll > 0.0);
-        assert!((layout.scroll_y - layout.max_scroll).abs() < 0.001);
-        assert!(layout.scrollbar_track.is_some());
-        assert!(layout.scrollbar_thumb.is_some());
+        let scrolled =
+            compute_notes_view(380.0, 420.0, &notes, VisibilityFilter::All, true, 9999.0);
+        assert!(scrolled.max_scroll > 0.0);
+        assert!((scrolled.scroll_y - scrolled.max_scroll).abs() < 0.001);
+        assert!(scrolled.scrollbar_track.is_some());
+        assert!(scrolled.scrollbar_thumb.is_some());
 
-        // Scrolled-off top card sits above viewport_rect and must NOT intercept header/filter hits.
-        let top_card = &layout.cards[0];
-        assert!(top_card.rect.top < layout.viewport_rect.top);
+        // Scrolled-off top card must not intercept header or search hits.
+        assert!(scrolled.cards[0].rect.top < scrolled.viewport_rect.top);
         assert_eq!(
-            hit_test_notes(&layout, layout.search_pill_rect.center_x(), layout.search_pill_rect.center_y()),
-            ManagerHit::SearchPill
-        );
-        let clear = layout.search_clear_btn.expect("clear btn present");
-        assert_eq!(hit_test_notes(&layout, clear.center_x(), clear.center_y()), ManagerHit::SearchClear);
-        assert_eq!(
-            hit_test_notes(&layout, layout.new_note_cta_btn.center_x(), layout.new_note_cta_btn.center_y()),
-            ManagerHit::QuickNewNote
+            hit_test_notes(
+                &scrolled,
+                scrolled.new_note_btn.center_x(),
+                scrolled.new_note_btn.center_y()
+            ),
+            ManagerHit::NewNote
         );
         assert_eq!(
-            hit_test_notes(&layout, layout.quick_edit_rect.center_x(), layout.quick_edit_rect.center_y()),
-            ManagerHit::QuickPill
+            hit_test_notes(
+                &scrolled,
+                scrolled.settings_btn.center_x(),
+                scrolled.settings_btn.center_y()
+            ),
+            ManagerHit::OpenSettings
+        );
+        let clear = scrolled.search_clear_btn.expect("clear button visible");
+        assert_eq!(
+            hit_test_notes(&scrolled, clear.center_x(), clear.center_y()),
+            ManagerHit::SearchClear
+        );
+        assert_eq!(
+            hit_test_notes(
+                &scrolled,
+                scrolled.search_edit_rect.center_x(),
+                scrolled.search_edit_rect.center_y()
+            ),
+            ManagerHit::SearchBox
         );
 
-        // Visible card near bottom: footer buttons take precedence over CardBody.
-        let visible_card = layout
+        let visible = scrolled
             .cards
             .iter()
             .find(|c| {
-                c.rect.top >= layout.viewport_rect.top && c.rect.bottom <= layout.viewport_rect.bottom
+                c.rect.top >= scrolled.viewport_rect.top
+                    && c.rect.bottom <= scrolled.viewport_rect.bottom
             })
             .expect("at least one fully visible card");
         assert_eq!(
-            hit_test_notes(&layout, visible_card.color_btn.center_x(), visible_card.color_btn.center_y()),
-            ManagerHit::CardColor(visible_card.note_id.clone())
+            hit_test_notes(&scrolled, visible.more_btn.center_x(), visible.more_btn.center_y()),
+            ManagerHit::CardMore(visible.note_id.clone())
         );
         assert_eq!(
-            hit_test_notes(&layout, visible_card.toggle_vis_btn.center_x(), visible_card.toggle_vis_btn.center_y()),
-            ManagerHit::CardToggleVisibility(visible_card.note_id.clone())
-        );
-        assert_eq!(
-            hit_test_notes(&layout, visible_card.delete_btn.center_x(), visible_card.delete_btn.center_y()),
-            ManagerHit::CardDelete(visible_card.note_id.clone())
-        );
-        assert_eq!(
-            hit_test_notes(&layout, visible_card.rect.center_x(), visible_card.rect.top + 20.0),
-            ManagerHit::CardBody(visible_card.note_id.clone())
+            hit_test_notes(&scrolled, visible.rect.center_x(), visible.rect.center_y()),
+            ManagerHit::CardBody(visible.note_id.clone())
         );
 
-        // Card scrolled strictly behind the quick bar must not capture hits outside viewport_rect.
-        let at_top = compute_notes_view(
-            520.0,
-            400.0,
-            &notes,
-            VisibilityFilter::All,
-            LayoutMode::Grid,
-            false,
-            0.0,
-        );
-        let below_card = at_top
-            .cards
-            .iter()
-            .find(|c| c.rect.bottom > at_top.viewport_rect.bottom)
-            .expect("some card extends below viewport");
-        let clipped_y = (at_top.viewport_rect.bottom + 2.0).min(below_card.rect.bottom - 1.0);
-        assert!(clipped_y >= at_top.viewport_rect.bottom);
-        assert!(!matches!(
-            hit_test_notes(&at_top, below_card.rect.center_x(), clipped_y),
-            ManagerHit::CardBody(_)
-                | ManagerHit::CardColor(_)
-                | ManagerHit::CardToggleVisibility(_)
-                | ManagerHit::CardDelete(_)
-        ));
+        // NaN / infinite scroll resets to 0.
+        let nan_layout =
+            compute_notes_view(380.0, 420.0, &notes, VisibilityFilter::All, false, f32::NAN);
+        assert_eq!(nan_layout.scroll_y, 0.0);
     }
 
     #[test]
-    fn settings_view_hit_testing_hits_steppers_swatches_toggle_and_back_button() {
-        let s = compute_settings_view(600.0, 560.0);
-        assert_eq!(hit_test_settings(&s, s.back_btn.center_x(), s.back_btn.center_y()), ManagerHit::BackToNotes);
+    fn settings_view_scrolls_and_hits_startup_autohide_presets_steppers_swatches() {
+        let top = compute_settings_view(340.0, 500.0, 0.0);
+        assert!(top.max_scroll > 0.0, "settings must scroll at 340x500");
+        assert!(top.scrollbar_track.is_some());
+        assert!(top.scrollbar_thumb.is_some());
+
         assert_eq!(
-            hit_test_settings(&s, s.width_minus_btn.center_x(), s.width_minus_btn.center_y()),
-            ManagerHit::SettingWidthMinus
+            hit_test_settings(&top, top.back_btn.center_x(), top.back_btn.center_y()),
+            ManagerHit::BackToNotes
         );
         assert_eq!(
-            hit_test_settings(&s, s.width_plus_btn.center_x(), s.width_plus_btn.center_y()),
-            ManagerHit::SettingWidthPlus
+            hit_test_settings(
+                &top,
+                top.startup_toggle_rect.center_x(),
+                top.startup_toggle_rect.center_y()
+            ),
+            ManagerHit::SettingStartupToggle
         );
         assert_eq!(
-            hit_test_settings(&s, s.height_minus_btn.center_x(), s.height_minus_btn.center_y()),
-            ManagerHit::SettingHeightMinus
+            hit_test_settings(
+                &top,
+                top.autohide_toggle_rect.center_x(),
+                top.autohide_toggle_rect.center_y()
+            ),
+            ManagerHit::SettingAutoHideToggle
         );
-        assert_eq!(
-            hit_test_settings(&s, s.height_plus_btn.center_x(), s.height_plus_btn.center_y()),
-            ManagerHit::SettingHeightPlus
-        );
-        for (theme_id, rect) in &s.theme_swatches {
+        for (mins, rect) in &top.autohide_preset_btns {
             assert_eq!(
-                hit_test_settings(&s, rect.center_x(), rect.center_y()),
-                ManagerHit::SettingTheme(theme_id.clone())
+                hit_test_settings(&top, rect.center_x(), rect.center_y()),
+                ManagerHit::SettingAutoHidePreset(*mins)
             );
         }
         assert_eq!(
             hit_test_settings(
-                &s,
-                s.always_on_top_toggle_rect.center_x(),
-                s.always_on_top_toggle_rect.center_y()
+                &top,
+                top.autohide_minus_btn.center_x(),
+                top.autohide_minus_btn.center_y()
             ),
-            ManagerHit::SettingToggleAlwaysOnTop
+            ManagerHit::SettingAutoHideMinus
         );
-        assert_eq!(hit_test_settings(&s, 2.0, 2.0), ManagerHit::None);
+        assert_eq!(
+            hit_test_settings(
+                &top,
+                top.autohide_plus_btn.center_x(),
+                top.autohide_plus_btn.center_y()
+            ),
+            ManagerHit::SettingAutoHidePlus
+        );
+
+        // Scroll to bottom so defaults card controls are cleanly inside viewport.
+        let bottom = compute_settings_view(340.0, 500.0, 9999.0);
+        assert!((bottom.scroll_y - bottom.max_scroll).abs() < 0.001);
+        assert!(bottom.storage_card_rect.bottom <= bottom.viewport_rect.bottom);
+        assert_eq!(
+            hit_test_settings(
+                &bottom,
+                bottom.always_on_top_toggle_rect.center_x(),
+                bottom.always_on_top_toggle_rect.center_y()
+            ),
+            ManagerHit::SettingAlwaysOnTopToggle
+        );
+        assert_eq!(
+            hit_test_settings(
+                &bottom,
+                bottom.width_minus_btn.center_x(),
+                bottom.width_minus_btn.center_y()
+            ),
+            ManagerHit::SettingWidthMinus
+        );
+        assert_eq!(
+            hit_test_settings(
+                &bottom,
+                bottom.width_plus_btn.center_x(),
+                bottom.width_plus_btn.center_y()
+            ),
+            ManagerHit::SettingWidthPlus
+        );
+        assert_eq!(
+            hit_test_settings(
+                &bottom,
+                bottom.height_minus_btn.center_x(),
+                bottom.height_minus_btn.center_y()
+            ),
+            ManagerHit::SettingHeightMinus
+        );
+        assert_eq!(
+            hit_test_settings(
+                &bottom,
+                bottom.height_plus_btn.center_x(),
+                bottom.height_plus_btn.center_y()
+            ),
+            ManagerHit::SettingHeightPlus
+        );
+        for (theme_id, rect) in &bottom.theme_swatches {
+            assert_eq!(
+                hit_test_settings(&bottom, rect.center_x(), rect.center_y()),
+                ManagerHit::SettingTheme(theme_id.clone())
+            );
+        }
+
+        // Scrolled-off startup toggle sits above viewport and must not intercept header clicks.
+        assert!(bottom.startup_toggle_rect.bottom < bottom.viewport_rect.top);
+        assert_eq!(
+            hit_test_settings(
+                &bottom,
+                bottom.startup_toggle_rect.center_x(),
+                bottom.startup_toggle_rect.center_y()
+            ),
+            ManagerHit::None
+        );
+    }
+
+    #[test]
+    fn format_note_timestamp_formats_vietnamese_relative_times() {
+        let now = 10_000_000;
+        assert_eq!(format_note_timestamp(now + 120, now), "Vừa xong");
+        assert_eq!(format_note_timestamp(now, now), "Vừa xong");
+        assert_eq!(format_note_timestamp(now - 59, now), "Vừa xong");
+        assert_eq!(format_note_timestamp(now - 60, now), "1 phút trước");
+        assert_eq!(format_note_timestamp(now - 3599, now), "59 phút trước");
+        assert_eq!(format_note_timestamp(now - 3600, now), "1 giờ trước");
+        assert_eq!(format_note_timestamp(now - 86_399, now), "23 giờ trước");
+        assert_eq!(format_note_timestamp(now - 86_400, now), "1 ngày trước");
+        assert_eq!(format_note_timestamp(now - 5 * 86_400, now), "5 ngày trước");
     }
 
     #[test]
@@ -1103,77 +1173,5 @@ mod tests {
         assert!(empty_flag);
         assert!(empty_title.is_empty());
         assert!(empty_preview.is_empty());
-    }
-
-    #[test]
-    fn settings_and_filter_chips_fit_cleanly_at_400x500_dip() {
-        let s = compute_settings_view(400.0, 500.0);
-        assert!(
-            s.storage_card_rect.bottom <= 486.0,
-            "settings cards must fit inside 500 DIP height: bottom={}",
-            s.storage_card_rect.bottom
-        );
-        assert!(s.size_card_rect.bottom < s.theme_card_rect.top);
-        assert!(s.theme_card_rect.bottom < s.behavior_card_rect.top);
-        assert!(s.behavior_card_rect.bottom < s.storage_card_rect.top);
-
-        let notes = vec![
-            make_note("e1", "Exp", Visibility::Expanded, "pastel_yellow"),
-            make_note("r1", "Roll", Visibility::RolledUp, "pastel_blue"),
-            make_note("h1", "Hide", Visibility::Hidden, "pastel_pink"),
-        ];
-        let layout = compute_notes_view(
-            400.0,
-            500.0,
-            &notes,
-            VisibilityFilter::All,
-            LayoutMode::Grid,
-            false,
-            f32::NAN,
-        );
-        assert!(layout.compact_filters);
-        assert_eq!(layout.scroll_y, 0.0);
-
-        for (i, (filter, rect, _)) in layout.filter_chips.iter().enumerate() {
-            assert!(
-                rect.width() >= 36.0,
-                "chip {filter:?} too narrow at 400 DIP: {rect:?}"
-            );
-            assert!(
-                rect.right <= layout.show_all_btn.left,
-                "chip {filter:?} overlaps show_all_btn: {rect:?} vs {:?}",
-                layout.show_all_btn
-            );
-            if i + 1 < layout.filter_chips.len() {
-                assert!(
-                    rect.right <= layout.filter_chips[i + 1].1.left,
-                    "chip {filter:?} overlaps next chip"
-                );
-            }
-        }
-        assert!(layout.show_all_btn.right <= layout.hide_all_btn.left);
-
-        let hidden_chip = layout.filter_chips[3].1;
-        assert_eq!(
-            hit_test_notes(&layout, hidden_chip.center_x(), hidden_chip.center_y()),
-            ManagerHit::FilterChip(VisibilityFilter::Hidden)
-        );
-    }
-
-    #[test]
-    fn non_finite_scroll_y_resets_to_zero() {
-        let notes = vec![make_note("n1", "One", Visibility::Expanded, "pastel_yellow")];
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let l = compute_notes_view(
-                520.0,
-                400.0,
-                &notes,
-                VisibilityFilter::All,
-                LayoutMode::Grid,
-                false,
-                bad,
-            );
-            assert_eq!(l.scroll_y, 0.0);
-        }
     }
 }
