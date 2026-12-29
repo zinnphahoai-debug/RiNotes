@@ -1,0 +1,485 @@
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rinotes_core::model::NotesFile;
+use rinotes_core::settings::AppSettings;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+use windows::Win32::Storage::FileSystem::{
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+use windows::core::{PCWSTR, PWSTR};
+
+/// Result of loading a persisted JSON file from disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadOutcome<T> {
+    Loaded(T),
+    Missing,
+    RecoveredCorrupt { backup_path: PathBuf },
+}
+
+/// Manages atomic JSON persistence and corrupt-file recovery inside a data directory.
+#[derive(Debug, Clone)]
+pub struct DataStore {
+    dir: PathBuf,
+}
+
+impl DataStore {
+    /// Resolves the default data directory:
+    /// 1. `RINOTES_DATA_DIR` environment variable if set and non-empty.
+    /// 2. `<exe_dir>/data` if creatable and writable (portable-first).
+    /// 3. `%LOCALAPPDATA%\RiNotes` via `SHGetKnownFolderPath`.
+    pub fn resolve_default() -> io::Result<Self> {
+        if let Some(env_dir) = std::env::var_os("RINOTES_DATA_DIR")
+            && !env_dir.is_empty()
+        {
+            return Ok(Self::with_dir(env_dir));
+        }
+
+        if let Ok(exe_path) = std::env::current_exe()
+            && let Some(exe_dir) = exe_path.parent()
+        {
+            let portable_dir = exe_dir.join("data");
+            if probe_writable_dir(&portable_dir) {
+                return Ok(Self::with_dir(portable_dir));
+            }
+        }
+
+        let local_app_data = local_app_data_dir()?;
+        Ok(Self::with_dir(local_app_data.join("RiNotes")))
+    }
+
+    pub fn with_dir(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn notes_path(&self) -> PathBuf {
+        self.dir.join("notes.json")
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.dir.join("settings.json")
+    }
+
+    pub fn load_notes(&self) -> io::Result<LoadOutcome<NotesFile>> {
+        load_json_or_recover(&self.notes_path())
+    }
+
+    pub fn save_notes(&self, file: &NotesFile) -> io::Result<()> {
+        atomic_save_json(&self.dir, &self.notes_path(), file)
+    }
+
+    pub fn load_settings(&self) -> io::Result<LoadOutcome<AppSettings>> {
+        match load_json_or_recover::<AppSettings>(&self.settings_path())? {
+            LoadOutcome::Loaded(settings) => Ok(LoadOutcome::Loaded(settings.validated())),
+            LoadOutcome::Missing => Ok(LoadOutcome::Missing),
+            LoadOutcome::RecoveredCorrupt { backup_path } => {
+                Ok(LoadOutcome::RecoveredCorrupt { backup_path })
+            }
+        }
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> io::Result<()> {
+        let validated = settings.clone().validated();
+        atomic_save_json(&self.dir, &self.settings_path(), &validated)
+    }
+}
+
+struct CoTaskMemGuard(PWSTR);
+
+impl Drop for CoTaskMemGuard {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            // SAFETY: `self.0` was allocated by `SHGetKnownFolderPath` using COM task memory
+            // and is freed exactly once here.
+            unsafe {
+                CoTaskMemFree(Some(self.0.0.cast()));
+            }
+        }
+    }
+}
+
+fn local_app_data_dir() -> io::Result<PathBuf> {
+    // SAFETY: `FOLDERID_LocalAppData` is a valid static KNOWNFOLDERID reference, and the
+    // returned COM-allocated PWSTR is immediately owned by `CoTaskMemGuard`.
+    let raw_ptr = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
+        .map_err(|e| io::Error::from_raw_os_error(e.code().0))?;
+    let guard = CoTaskMemGuard(raw_ptr);
+
+    if guard.0.0.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "SHGetKnownFolderPath returned null for FOLDERID_LocalAppData",
+        ));
+    }
+
+    // SAFETY: `guard.0` is a valid NUL-terminated UTF-16 string allocated by Windows
+    // and remains alive until `guard` drops at the end of this function.
+    let len = unsafe { guard.0.len() };
+    // SAFETY: `guard.0.0` points to at least `len` initialized `u16` elements.
+    let slice = unsafe { std::slice::from_raw_parts(guard.0.0, len) };
+    Ok(PathBuf::from(OsString::from_wide(slice)))
+}
+
+fn probe_writable_dir(dir: &Path) -> bool {
+    if fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let probe_path = dir.join(format!(".write_probe.{pid}.{nanos}"));
+
+    let created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe_path);
+    match created {
+        Ok(file) => {
+            drop(file);
+            let _ = fs::remove_file(&probe_path);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn path_to_wide_null(path: &Path) -> Vec<u16> {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide
+}
+
+fn tmp_path_for(dst: &Path) -> PathBuf {
+    let mut tmp: OsString = dst.as_os_str().to_os_string();
+    tmp.push(OsStr::new(".tmp"));
+    PathBuf::from(tmp)
+}
+
+fn backup_candidate_path(path: &Path, unix_secs: u64, suffix: u32) -> PathBuf {
+    let mut backup: OsString = path.as_os_str().to_os_string();
+    if suffix == 0 {
+        backup.push(OsStr::new(&format!(".bak.{unix_secs}")));
+    } else {
+        backup.push(OsStr::new(&format!(".bak.{unix_secs}-{suffix}")));
+    }
+    PathBuf::from(backup)
+}
+
+fn atomic_save_json<T: Serialize>(dir: &Path, dst: &Path, value: &T) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let tmp = tmp_path_for(dst);
+
+    {
+        let mut file = File::create(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+
+    let tmp_wide = path_to_wide_null(&tmp);
+    let dst_wide = path_to_wide_null(dst);
+
+    // SAFETY: Both `tmp_wide` and `dst_wide` are valid NUL-terminated UTF-16 buffers that
+    // remain alive for the entire `MoveFileExW` call.
+    let result = unsafe {
+        MoveFileExW(
+            PCWSTR(tmp_wide.as_ptr()),
+            PCWSTR(dst_wide.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(io::Error::from_raw_os_error(err.code().0));
+    }
+
+    Ok(())
+}
+
+fn move_corrupt_to_unique_backup(src: &Path) -> io::Result<PathBuf> {
+    let unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let src_wide = path_to_wide_null(src);
+
+    let mut suffix = 0u32;
+    loop {
+        let candidate = backup_candidate_path(src, unix_secs, suffix);
+        if candidate.exists() {
+            suffix = suffix.checked_add(1).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "exhausted unique backup filenames",
+                )
+            })?;
+            continue;
+        }
+
+        let dst_wide = path_to_wide_null(&candidate);
+        // SAFETY: Both `src_wide` and `dst_wide` are valid NUL-terminated UTF-16 buffers that
+        // remain alive for the entire `MoveFileExW` call.
+        let result = unsafe {
+            MoveFileExW(
+                PCWSTR(src_wide.as_ptr()),
+                PCWSTR(dst_wide.as_ptr()),
+                MOVEFILE_WRITE_THROUGH,
+            )
+        };
+
+        match result {
+            Ok(()) => return Ok(candidate),
+            Err(err) => {
+                let win32_code = (err.code().0 as u32) & 0xFFFF;
+                if win32_code == ERROR_ALREADY_EXISTS.0 || win32_code == ERROR_FILE_EXISTS.0 {
+                    suffix = suffix.checked_add(1).ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "exhausted unique backup filenames",
+                        )
+                    })?;
+                    continue;
+                }
+                return Err(io::Error::from_raw_os_error(err.code().0));
+            }
+        }
+    }
+}
+
+fn load_json_or_recover<T: DeserializeOwned>(path: &Path) -> io::Result<LoadOutcome<T>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(LoadOutcome::Missing),
+        Err(err) => return Err(err),
+    };
+
+    match serde_json::from_slice::<T>(&bytes) {
+        Ok(value) => Ok(LoadOutcome::Loaded(value)),
+        Err(_) => {
+            let backup_path = move_corrupt_to_unique_backup(path)?;
+            Ok(LoadOutcome::RecoveredCorrupt { backup_path })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use rinotes_core::model::{Note, NoteKind, NoteRect, NoteStyle, SCHEMA_VERSION, Visibility};
+    use rinotes_core::settings::{MAX_NOTE_HEIGHT, MIN_NOTE_WIDTH, MIN_OPACITY};
+
+    use super::*;
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("rinotes_test_{label}_{pid}_{seq}_{nanos}"));
+            fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn sample_notes_file(content: &str) -> NotesFile {
+        NotesFile {
+            schema_version: SCHEMA_VERSION,
+            notes: vec![Note {
+                id: "note-1".to_string(),
+                content: content.to_string(),
+                created_at: 1_700_000_000,
+                updated_at: 1_700_000_123,
+                rect: NoteRect {
+                    x: 120,
+                    y: 80,
+                    width: 280,
+                    height: 260,
+                },
+                visibility: Visibility::Expanded,
+                was_rolled_up: false,
+                always_on_top: true,
+                style: NoteStyle::default(),
+                kind: NoteKind::PlainText,
+                checklist: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn atomic_save_and_load_notes_roundtrip() {
+        let tmp = TempDirGuard::new("roundtrip");
+        let store = DataStore::with_dir(tmp.path());
+        let expected = sample_notes_file("Ghi chú tiếng Việt");
+
+        store.save_notes(&expected).expect("save_notes");
+        assert!(!tmp.path().join("notes.json.tmp").exists());
+        assert!(store.notes_path().exists());
+
+        let loaded = store.load_notes().expect("load_notes");
+        assert_eq!(loaded, LoadOutcome::Loaded(expected));
+    }
+
+    #[test]
+    fn atomic_save_overwrites_existing_notes_and_settings() {
+        let tmp = TempDirGuard::new("overwrite");
+        let store = DataStore::with_dir(tmp.path());
+
+        store
+            .save_notes(&sample_notes_file("first"))
+            .expect("first save_notes");
+        let second = sample_notes_file("second");
+        store.save_notes(&second).expect("second save_notes");
+        assert_eq!(
+            store.load_notes().expect("load_notes"),
+            LoadOutcome::Loaded(second)
+        );
+        assert!(!tmp.path().join("notes.json.tmp").exists());
+
+        let unvalidated = AppSettings {
+            schema_version: 99,
+            default_width: 10,
+            default_height: 9999,
+            default_always_on_top: false,
+            default_style: NoteStyle {
+                shape: "   ".to_string(),
+                pin_style: String::new(),
+                theme: "mint".to_string(),
+                opacity: 5,
+            },
+        };
+        store.save_settings(&unvalidated).expect("save_settings");
+        assert!(!tmp.path().join("settings.json.tmp").exists());
+
+        let loaded = store.load_settings().expect("load_settings");
+        assert_eq!(
+            loaded,
+            LoadOutcome::Loaded(AppSettings {
+                schema_version: SCHEMA_VERSION,
+                default_width: MIN_NOTE_WIDTH,
+                default_height: MAX_NOTE_HEIGHT,
+                default_always_on_top: false,
+                default_style: NoteStyle {
+                    shape: "classic_pin".to_string(),
+                    pin_style: "push_pin".to_string(),
+                    theme: "mint".to_string(),
+                    opacity: MIN_OPACITY,
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn load_missing_returns_missing() {
+        let tmp = TempDirGuard::new("missing");
+        let store = DataStore::with_dir(tmp.path());
+
+        assert_eq!(store.load_notes().expect("load_notes"), LoadOutcome::Missing);
+        assert_eq!(
+            store.load_settings().expect("load_settings"),
+            LoadOutcome::Missing
+        );
+    }
+
+    #[test]
+    fn corrupt_notes_json_creates_backup_and_returns_recovered_outcome() {
+        let tmp = TempDirGuard::new("corrupt");
+        let store = DataStore::with_dir(tmp.path());
+        let corrupt = br#"{"schema_version": 1, "notes": ["#;
+        fs::write(store.notes_path(), corrupt).expect("write corrupt notes.json");
+
+        let outcome = store.load_notes().expect("load_notes recovers corrupt");
+        let LoadOutcome::RecoveredCorrupt { backup_path } = outcome else {
+            panic!("expected RecoveredCorrupt, got {outcome:?}");
+        };
+
+        assert!(backup_path.exists());
+        assert_eq!(
+            fs::read(&backup_path).expect("read backup"),
+            corrupt.as_slice()
+        );
+        assert!(!store.notes_path().exists());
+        assert_eq!(
+            store.load_notes().expect("second load_notes"),
+            LoadOutcome::Missing
+        );
+    }
+
+    #[test]
+    fn corrupt_notes_json_does_not_overwrite_existing_backup() {
+        let tmp = TempDirGuard::new("corrupt_collision");
+        let store = DataStore::with_dir(tmp.path());
+        let corrupt = br#"{"schema_version": 1, "notes": ["#;
+        fs::write(store.notes_path(), corrupt).expect("write corrupt notes.json");
+
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let sentinel = b"existing-backup-do-not-overwrite";
+        let mut preexisting = Vec::new();
+        for offset in 0..=5 {
+            let path = tmp.path().join(format!("notes.json.bak.{}", now_secs + offset));
+            fs::write(&path, sentinel).expect("write preexisting backup");
+            preexisting.push(path);
+        }
+
+        let outcome = store.load_notes().expect("load_notes recovers corrupt");
+        let LoadOutcome::RecoveredCorrupt { backup_path } = outcome else {
+            panic!("expected RecoveredCorrupt, got {outcome:?}");
+        };
+
+        assert!(!preexisting.contains(&backup_path));
+        for path in &preexisting {
+            assert_eq!(fs::read(path).expect("read preexisting"), sentinel.as_slice());
+        }
+        assert_eq!(
+            fs::read(&backup_path).expect("read new backup"),
+            corrupt.as_slice()
+        );
+        let name = backup_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("backup filename utf8");
+        assert!(name.ends_with("-1"), "expected -1 suffix, got {name}");
+    }
+}
