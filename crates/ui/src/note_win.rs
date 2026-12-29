@@ -1441,10 +1441,23 @@ unsafe extern "system" fn note_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            if let Some(state) = window_state(hwnd) {
+            let moved_bubble = window_state(hwnd).and_then(|state| {
                 let mut inner = state.inner.borrow_mut();
                 inner.pressed_button = None;
-                inner.bubble_drag = None;
+                inner.bubble_drag.take().filter(|drag| drag.moved)
+            });
+            if moved_bubble.is_some() {
+                let mut rc = RECT::default();
+                // SAFETY: `hwnd` is valid and `rc` is writable stack storage; `RefCell` borrow is dropped.
+                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_ok() {
+                    let rect = NoteRect {
+                        x: rc.left,
+                        y: rc.top,
+                        width: rc.right - rc.left,
+                        height: rc.bottom - rc.top,
+                    };
+                    emit_event(hwnd, |id| NoteUiEvent::RectChanged { id, rect });
+                }
             }
             LRESULT(0)
         }

@@ -382,6 +382,7 @@ pub fn compute_notes_view(
     filter: VisibilityFilter,
     has_search_text: bool,
     scroll_y: f32,
+    any_visible_notes: bool,
 ) -> NotesViewLayout {
     let w = width.max(0.0);
     let h = height.max(0.0);
@@ -447,7 +448,6 @@ pub fn compute_notes_view(
         TOGGLE_ALL_BTN_W,
         EYE_BTN_SIZE,
     );
-    let any_visible_notes = notes.iter().any(|n| n.visibility != Visibility::Hidden);
 
     let counts = filter_counts(notes);
     let chip_y = filter_top + (FILTER_HEIGHT_DIP - FILTER_CHIP_HEIGHT) * 0.5;
@@ -911,7 +911,15 @@ mod tests {
             make_note("n4", "Ghi chú bốn", Visibility::Bubble, "pastel_pink"),
         ];
 
-        let layout = compute_notes_view(340.0, 500.0, &notes, VisibilityFilter::All, true, 0.0);
+        let layout = compute_notes_view(
+            340.0,
+            500.0,
+            &notes,
+            VisibilityFilter::All,
+            true,
+            0.0,
+            true,
+        );
         assert_eq!(layout.cards.len(), 4);
         assert_eq!(filter_counts(&notes), [4, 1, 2, 1]);
         assert!(layout.any_visible_notes);
@@ -921,9 +929,26 @@ mod tests {
         assert!(!VisibilityFilter::Hidden.matches(Visibility::Bubble));
 
         let hidden_only = vec![make_note("h1", "Ẩn", Visibility::Hidden, "pastel_white")];
-        let hidden_layout =
-            compute_notes_view(340.0, 500.0, &hidden_only, VisibilityFilter::All, false, 0.0);
+        let hidden_layout = compute_notes_view(
+            340.0,
+            500.0,
+            &hidden_only,
+            VisibilityFilter::All,
+            false,
+            0.0,
+            false,
+        );
         assert!(!hidden_layout.any_visible_notes);
+        let filtered_with_global_visible = compute_notes_view(
+            340.0,
+            500.0,
+            &hidden_only,
+            VisibilityFilter::All,
+            true,
+            0.0,
+            true,
+        );
+        assert!(filtered_with_global_visible.any_visible_notes);
 
         // Header elements fit without overlap.
         assert!(layout.new_note_btn.right < layout.logo_rect.left);
@@ -979,8 +1004,15 @@ mod tests {
             })
             .collect();
 
-        let scrolled =
-            compute_notes_view(380.0, 420.0, &notes, VisibilityFilter::All, true, 9999.0);
+        let scrolled = compute_notes_view(
+            380.0,
+            420.0,
+            &notes,
+            VisibilityFilter::All,
+            true,
+            9999.0,
+            true,
+        );
         assert!(scrolled.max_scroll > 0.0);
         assert!((scrolled.scroll_y - scrolled.max_scroll).abs() < 0.001);
         assert!(scrolled.scrollbar_track.is_some());
@@ -1036,8 +1068,15 @@ mod tests {
         );
 
         // NaN / infinite scroll resets to 0.
-        let nan_layout =
-            compute_notes_view(380.0, 420.0, &notes, VisibilityFilter::All, false, f32::NAN);
+        let nan_layout = compute_notes_view(
+            380.0,
+            420.0,
+            &notes,
+            VisibilityFilter::All,
+            false,
+            f32::NAN,
+            true,
+        );
         assert_eq!(nan_layout.scroll_y, 0.0);
     }
 

@@ -133,6 +133,7 @@ struct ManagerInner {
     notes_scroll_y: f32,
     settings_scroll_y: f32,
     notes: Vec<Note>,
+    any_visible_notes: bool,
     selected_note_id: Option<NoteId>,
     settings: AppSettings,
     data_dir: String,
@@ -224,6 +225,7 @@ impl ManagerWindow {
                 notes_scroll_y: 0.0,
                 settings_scroll_y: 0.0,
                 notes: Vec::new(),
+                any_visible_notes: false,
                 selected_note_id: None,
                 settings: validated_settings,
                 data_dir,
@@ -369,12 +371,13 @@ impl ManagerWindow {
         unsafe { IsWindowVisible(self.hwnd).as_bool() }
     }
 
-    pub fn refresh_notes(&self, notes: &[&Note]) {
+    pub fn refresh_notes(&self, notes: &[&Note], any_visible_notes: bool) {
         let cloned: Vec<Note> = notes.iter().map(|n| (*n).clone()).collect();
         let client_dip = client_size_dip(self.hwnd);
         if let Some(state) = window_state(self.hwnd) {
             let mut inner = state.inner.borrow_mut();
             inner.notes = cloned;
+            inner.any_visible_notes = any_visible_notes;
             if let Some(sel) = &inner.selected_note_id
                 && !inner.notes.iter().any(|n| &n.id == sel)
             {
@@ -388,6 +391,7 @@ impl ManagerWindow {
                     inner.filter,
                     inner.has_search_text,
                     inner.notes_scroll_y,
+                    inner.any_visible_notes,
                 );
                 inner.notes_scroll_y = layout.scroll_y;
             }
@@ -795,6 +799,7 @@ fn compute_current_notes_layout(hwnd: HWND) -> Option<NotesViewLayout> {
         inner.filter,
         inner.has_search_text,
         inner.notes_scroll_y,
+        inner.any_visible_notes,
     ))
 }
 
@@ -860,6 +865,7 @@ fn sync_search_edit(hwnd: HWND) {
             inner.filter,
             inner.has_search_text,
             inner.notes_scroll_y,
+            inner.any_visible_notes,
         );
         (
             inner.search_edit,
@@ -1216,13 +1222,8 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
             invalidate(hwnd);
         }
         ManagerHit::ToggleAllVisibility => {
-            let any_visible = window_state(hwnd).is_some_and(|s| {
-                s.inner
-                    .borrow()
-                    .notes
-                    .iter()
-                    .any(|n| n.visibility != Visibility::Hidden)
-            });
+            let any_visible =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().any_visible_notes);
             let event = if any_visible {
                 ManagerUiEvent::HideAll
             } else {
@@ -1345,6 +1346,7 @@ fn handle_paint(hwnd: HWND) {
                 inner.filter,
                 inner.has_search_text,
                 inner.notes_scroll_y,
+                inner.any_visible_notes,
             );
             inner.notes_scroll_y = layout.scroll_y;
             let total_notes_count = if inner.has_search_text {

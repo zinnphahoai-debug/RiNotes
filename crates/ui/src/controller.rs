@@ -8,7 +8,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use rinotes_core::autohide::AutoHideTracker;
 use rinotes_core::debounce::{DEFAULT_SAVE_DELAY_MS, SaveDebouncer};
 use rinotes_core::geometry::{
-    CASCADE_STEP_DIP, DEFAULT_SCREEN_MARGIN_DIP, MonitorRect, clamp_rect_to_monitors,
+    BUBBLE_SIZE_DIP, CASCADE_STEP_DIP, DEFAULT_SCREEN_MARGIN_DIP, MonitorRect,
+    ROLLED_UP_HEIGHT_DIP, clamp_rect_to_monitors,
 };
 use rinotes_core::model::{Note, NoteId, NoteRect, NotesFile, Visibility};
 use rinotes_core::settings::AppSettings;
@@ -865,8 +866,89 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
     }
 }
 
+fn clamp_box_to_monitors(
+    x: i32,
+    y: i32,
+    box_w: i32,
+    box_h: i32,
+    monitors: &[MonitorRect],
+) -> (i32, i32) {
+    if monitors.is_empty() {
+        return (x, y);
+    }
+    let r_left = i64::from(x);
+    let r_top = i64::from(y);
+    let r_right = r_left + i64::from(box_w.max(0));
+    let r_bottom = r_top + i64::from(box_h.max(0));
+    let rect_cx = r_left + i64::from(box_w.max(0)) / 2;
+    let rect_cy = r_top + i64::from(box_h.max(0)) / 2;
+
+    let mon = monitors
+        .iter()
+        .copied()
+        .map(|m| {
+            let ix = (r_right.min(i64::from(m.right)) - r_left.max(i64::from(m.left))).max(0);
+            let iy = (r_bottom.min(i64::from(m.bottom)) - r_top.max(i64::from(m.top))).max(0);
+            (m, ix * iy)
+        })
+        .filter(|(_, area)| *area > 0)
+        .max_by_key(|(_, area)| *area)
+        .map(|(m, _)| m)
+        .unwrap_or_else(|| {
+            monitors
+                .iter()
+                .copied()
+                .min_by_key(|m| {
+                    let (mcx, mcy) = m.center();
+                    let dx = rect_cx - mcx;
+                    let dy = rect_cy - mcy;
+                    dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
+                })
+                .expect("monitors is non-empty")
+        });
+
+    let w = box_w.clamp(0, mon.width());
+    let h = box_h.clamp(0, mon.height());
+    let max_x = mon.right.saturating_sub(w).max(mon.left);
+    let max_y = mon.bottom.saturating_sub(h).max(mon.top);
+    (x.clamp(mon.left, max_x), y.clamp(mon.top, max_y))
+}
+
+pub(crate) fn clamp_note_rect_for_visibility(
+    orig: NoteRect,
+    vis: Visibility,
+    monitors: &[MonitorRect],
+    dpi: u32,
+) -> NoteRect {
+    match vis {
+        Visibility::Bubble => {
+            let b = scale_dip(BUBBLE_SIZE_DIP, dpi);
+            let (x, y) = clamp_box_to_monitors(orig.x, orig.y, b, b, monitors);
+            NoteRect {
+                x,
+                y,
+                width: orig.width,
+                height: orig.height,
+            }
+        }
+        Visibility::RolledUp => {
+            let h = scale_dip(ROLLED_UP_HEIGHT_DIP, dpi);
+            let clamped_w = clamp_rect_to_monitors(orig, monitors).width;
+            let (x, y) = clamp_box_to_monitors(orig.x, orig.y, clamped_w, h, monitors);
+            NoteRect {
+                x,
+                y,
+                width: clamped_w,
+                height: orig.height,
+            }
+        }
+        Visibility::Expanded | Visibility::Hidden => clamp_rect_to_monitors(orig, monitors),
+    }
+}
+
 fn handle_display_changed(dispatcher: &Rc<Dispatcher>) {
     let monitors = enumerate_monitor_work_areas();
+    let dpi = system_dpi();
     let (changed, visible_updates) = {
         let mut state = dispatcher.state.borrow_mut();
         state.monitors = monitors;
@@ -879,7 +961,7 @@ fn handle_display_changed(dispatcher: &Rc<Dispatcher>) {
             };
             let orig = note.rect;
             let vis = note.visibility;
-            let clamped = clamp_rect_to_monitors(orig, &state.monitors);
+            let clamped = clamp_note_rect_for_visibility(orig, vis, &state.monitors, dpi);
             let geometry_changed = match vis {
                 Visibility::RolledUp => {
                     clamped.x != orig.x || clamped.y != orig.y || clamped.width != orig.width
@@ -1107,6 +1189,7 @@ fn create_and_show_note_with_content(
 }
 
 fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
+    let dpi = system_dpi();
     let (to_restore, clamped_any) = {
         let mut state = dispatcher.state.borrow_mut();
         let ids: Vec<NoteId> = state
@@ -1124,7 +1207,7 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
             };
             let orig = note.rect;
             let vis = note.visibility;
-            let clamped = clamp_rect_to_monitors(orig, &state.monitors);
+            let clamped = clamp_note_rect_for_visibility(orig, vis, &state.monitors, dpi);
             let geometry_changed = match vis {
                 Visibility::RolledUp => {
                     clamped.x != orig.x || clamped.y != orig.y || clamped.width != orig.width
@@ -1224,8 +1307,13 @@ fn is_manager_visible(dispatcher: &Rc<Dispatcher>) -> bool {
 fn refresh_manager_list(dispatcher: &Rc<Dispatcher>) {
     let state = dispatcher.state.borrow();
     if let Some(manager) = &state.manager {
+        let any_visible = state
+            .collection
+            .all()
+            .iter()
+            .any(|n| n.visibility != Visibility::Hidden);
         let notes = state.collection.search(&state.search_query);
-        manager.refresh_notes(&notes);
+        manager.refresh_notes(&notes, any_visible);
     }
 }
 
@@ -1661,5 +1749,52 @@ mod tests {
         settings.auto_hide_enabled = true;
         let expired = collect_expired_visible_ids(&collection, &tracker, now_ms, &settings);
         assert_eq!(expired, vec!["idle_exp".to_string(), "rolled_idle".to_string()]);
+    }
+
+    #[test]
+    fn clamp_note_rect_for_visibility_keeps_bubble_at_screen_edge() {
+        let monitor = MonitorRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let bubble = NoteRect {
+            x: 1860,
+            y: 1020,
+            width: 280,
+            height: 260,
+        };
+        assert_eq!(
+            clamp_note_rect_for_visibility(bubble, Visibility::Bubble, &[monitor], 96),
+            bubble
+        );
+
+        let offscreen_bubble = NoteRect {
+            x: 2050,
+            y: 1200,
+            width: 280,
+            height: 260,
+        };
+        assert_eq!(
+            clamp_note_rect_for_visibility(offscreen_bubble, Visibility::Bubble, &[monitor], 96),
+            NoteRect {
+                x: 1920 - BUBBLE_SIZE_DIP,
+                y: 1080 - BUBBLE_SIZE_DIP,
+                width: 280,
+                height: 260,
+            }
+        );
+
+        let rolled = NoteRect {
+            x: 100,
+            y: 1025,
+            width: 280,
+            height: 260,
+        };
+        assert_eq!(
+            clamp_note_rect_for_visibility(rolled, Visibility::RolledUp, &[monitor], 96),
+            rolled
+        );
     }
 }
