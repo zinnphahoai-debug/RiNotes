@@ -13,25 +13,32 @@
   - Bố cục 1 cột gọn gàng theo phong cách **Windows Sticky Notes**: tạo mới nhanh (`+`), tìm kiếm trực tiếp (`Ctrl+F`), bộ lọc trạng thái (`Tất cả / Mở / Bong bóng / Ẩn`), nút Ẩn/Hiện toàn cục thông minh.
   - Trên từng thẻ có trực tiếp **chấm đổi 5 màu pastel** và **nút icon Mắt (Ẩn/Hiện đơn lẻ)** ở góc dưới phải.
 - **Khởi động cùng Windows (không cần Admin):** Tự mở lại các ghi chú đang ghim khi bật máy để nhắc việc ngay lập tức (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`).
-- **Lưu trữ cục bộ an toàn (Portable-first):** Lưu tại `data/notes.json` và `data/settings.json` (tự chuyển `%LOCALAPPDATA%\RiNotes` nếu thư mục chỉ đọc), ghi nguyên tử chống hỏng file và tự sao lưu `.bak.<timestamp>` nếu file bị lỗi.
+- **Lưu trữ cục bộ an toàn:** Lưu gọn bằng JSON tại `%LOCALAPPDATA%\RiNotes\` (`notes.json`, `settings.json`), tự động di trú dữ liệu cũ từ `data/` nếu có, ghi nguyên tử chống hỏng file và tự sao lưu `.bak.<timestamp>` nếu file bị lỗi.
 
 ## Tải về & Sử dụng
 
-1. Tải file `rinotes.exe` mới nhất tại mục **[Releases](https://github.com/zinnphahoai-debug/RiNotes/releases)**.
-2. Mở trực tiếp `rinotes.exe` (không cần cài đặt). Biểu tượng **RiNotes** sẽ xuất hiện ở khay hệ thống (góc dưới bên phải màn hình).
+1. Tải **`RiNotes-Setup.exe`** mới nhất tại mục **[Releases](https://github.com/zinnphahoai-debug/RiNotes/releases)** (chỉ ~1.05 MB, cài không cần quyền Admin).
+2. Chạy `RiNotes-Setup.exe` — bộ cài tự động:
+   - Cài đặt vào `%LOCALAPPDATA%\Programs\RiNotes\rinotes.exe`
+   - Tạo **biểu tượng ngoài Desktop** và trong **Start Menu / Windows Search**
+   - Đăng ký vào **Installed Apps** (gỡ cài đặt chuẩn Windows)
+   - Bật tự động khởi động cùng Windows
+3. *(Tuỳ chọn)* Vẫn có thể tải lẻ `rinotes.exe` nếu muốn chạy trực tiếp không cài đặt.
 
 ## Kiến trúc mã nguồn
 
 ```text
 RiNotes/
+├── tools/package.ps1   # Build rinotes.exe + đóng gói bộ cài 1 file RiNotes-Setup.exe
 └── crates/
-    ├── core/       # Logic thuần Rust (KHÔNG phụ thuộc Windows): model, settings, store, geometry, autohide, debounce
-    ├── platform/   # Dịch vụ Win32: lưu file nguyên tử, single-instance, màn hình/cửa sổ, startup registry, khay hệ thống
-    ├── ui/         # Giao diện Win32: tờ note nổi có ghim (GDI + RichEdit) & Quản lý/Cài đặt (Direct2D + DirectWrite)
-    └── app/        # File thực thi mỏng + build.rs nhúng icon .ico chuẩn Windows
+    ├── core/           # Logic thuần Rust (KHÔNG phụ thuộc Windows): model, settings, store, geometry, autohide, debounce
+    ├── platform/       # Dịch vụ Win32: lưu file nguyên tử + di trú AppData, single-instance, màn hình/cửa sổ, startup registry, khay hệ thống
+    ├── ui/             # Giao diện Win32: tờ note nổi có ghim (GDI + RichEdit) & Quản lý/Cài đặt khóa kích thước (Direct2D + DirectWrite)
+    ├── app/            # File thực thi mỏng + build.rs nhúng icon & VERSIONINFO
+    └── setup/          # Bộ cài đặt/gỡ cài đặt 1 file thuần Rust (tạo Desktop/Start Menu shortcut, Uninstall registry)
 ```
 
-## Tự biên dịch từ mã nguồn
+## Tự biên dịch & đóng gói từ mã nguồn
 
 Yêu cầu: Windows 10/11 (x86_64) và Rust toolchain MSVC (`rustc 1.101+`, edition 2024).
 
@@ -42,8 +49,8 @@ cargo test --workspace
 # Kiểm tra clippy (cấm mọi khối unsafe chưa giải thích SAFETY)
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Build bản Release tối ưu (LTO fat)
-cargo build --release
+# Build bản Release + đóng gói bộ cài RiNotes-Setup.exe
+powershell -ExecutionPolicy Bypass -File tools/package.ps1
 ```
 
-File chạy sẽ được xuất tại `target\release\rinotes.exe`.
+File chạy được xuất tại `target\release\rinotes.exe` và bộ cài tại `target\release\RiNotes-Setup.exe`.
