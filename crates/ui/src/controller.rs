@@ -14,7 +14,7 @@ use rinotes_core::geometry::{
     ROLLED_UP_HEIGHT_DIP, clamp_rect_to_monitors,
 };
 use rinotes_core::model::{Note, NoteId, NoteRect, NotesFile, Visibility};
-use rinotes_core::settings::AppSettings;
+use rinotes_core::settings::{AppSettings, opacity_to_percent};
 use rinotes_core::store::NoteCollection;
 use rinotes_platform::appearance::is_system_dark_mode;
 use rinotes_platform::monitors::{enumerate_blocking_window_rects, enumerate_monitor_work_areas};
@@ -26,19 +26,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, MB_ICONWARNING, MB_OK,
-    MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION,
-    WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSEXW, WS_POPUP,
+    GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, TranslateMessage,
+    WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONUP,
+    WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
-use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow};
+use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow, ToastKind};
 use crate::note_win::{NoteEventSink, NoteUiEvent, NoteWindow};
 use crate::opacity_popup::{OpacityPopupEvent, OpacityPopupSink, OpacityPopupWindow};
 use crate::theme::{next_theme, scale_dip};
-use crate::to_wide_null;
 
 const TRAY_OWNER_CLASS: PCWSTR = w!("RiNotesTrayOwner");
 const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -624,9 +622,10 @@ fn open_opacity_popup_for_note(
                 dispatcher.state.borrow_mut().opacity_popup = Some(popup);
             }
             Err(err) => {
-                show_warning_box(
-                    warning_parent(dispatcher),
-                    &format!("Không thể mở thanh chỉnh độ trong suốt: {err}"),
+                notify_toast(
+                    dispatcher,
+                    ToastKind::Error,
+                    format!("Không thể mở thanh chỉnh độ trong suốt: {err}"),
                 );
                 return;
             }
@@ -894,6 +893,9 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 save_notes_now(dispatcher);
             }
             refresh_manager_list(dispatcher);
+            if deleted {
+                notify_toast(dispatcher, ToastKind::Success, "Đã xóa ghi chú vĩnh viễn.");
+            }
         }
         ManagerUiEvent::ApplyOpacityToAllNotes(opacity) => {
             flush_pending_saves_inner(dispatcher, false);
@@ -910,14 +912,33 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             if !changed_ids.is_empty() {
                 save_notes_now(dispatcher);
                 refresh_manager_list(dispatcher);
+                notify_toast(
+                    dispatcher,
+                    ToastKind::Success,
+                    format!(
+                        "Đã áp dụng độ trong suốt {}% cho {} ghi chú.",
+                        opacity_to_percent(opacity),
+                        changed_ids.len()
+                    ),
+                );
+            } else {
+                notify_toast(
+                    dispatcher,
+                    ToastKind::Info,
+                    format!(
+                        "Tất cả ghi chú đã ở mức độ trong suốt {}%.",
+                        opacity_to_percent(opacity)
+                    ),
+                );
             }
         }
         ManagerUiEvent::OpenDataFolder => {
             let dir = dispatcher.state.borrow().store.dir().to_path_buf();
             if let Err(err) = std::process::Command::new("explorer.exe").arg(&dir).spawn() {
-                show_warning_box(
-                    warning_parent(dispatcher),
-                    &format!("Không thể mở thư mục dữ liệu ({}): {err}", dir.display()),
+                notify_toast(
+                    dispatcher,
+                    ToastKind::Error,
+                    format!("Không thể mở thư mục dữ liệu ({}): {err}", dir.display()),
                 );
             }
         }
@@ -977,14 +998,16 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             }
 
             if let Some(err) = save_err {
-                show_warning_box(
-                    warning_parent(dispatcher),
-                    &format!("Không thể lưu cài đặt vào settings.json: {err}"),
+                notify_toast(
+                    dispatcher,
+                    ToastKind::Error,
+                    format!("Không thể lưu cài đặt vào settings.json: {err}"),
                 );
             } else if let Some(err) = startup_err {
-                show_warning_box(
-                    warning_parent(dispatcher),
-                    &format!("Đã lưu cài đặt nhưng không thể cập nhật khởi động cùng Windows: {err}"),
+                notify_toast(
+                    dispatcher,
+                    ToastKind::Warning,
+                    format!("Đã lưu cài đặt nhưng không thể cập nhật khởi động cùng Windows: {err}"),
                 );
             }
         }
@@ -1522,9 +1545,10 @@ fn create_and_show_note_with_content(
                 .insert(note.id.clone(), win);
         }
         Err(err) => {
-            show_warning_box(
-                warning_parent(dispatcher),
-                &format!("Không thể tạo cửa sổ ghi chú mới: {err}"),
+            notify_toast(
+                dispatcher,
+                ToastKind::Error,
+                format!("Không thể tạo cửa sổ ghi chú mới: {err}"),
             );
         }
     }
@@ -1639,9 +1663,10 @@ fn open_or_focus_note_window(
                 .insert(note.id.clone(), win);
         }
         Err(err) => {
-            show_warning_box(
-                warning_parent(dispatcher),
-                &format!("Không thể mở cửa sổ ghi chú: {err}"),
+            notify_toast(
+                dispatcher,
+                ToastKind::Error,
+                format!("Không thể mở cửa sổ ghi chú: {err}"),
             );
         }
     }
@@ -1712,9 +1737,10 @@ fn persist_notes_file(dispatcher: &Rc<Dispatcher>, file: &NotesFile, silent: boo
         let now = monotonic_ms(&state);
         state.debouncer.mark_dirty(now);
         drop(state);
-        show_warning_box(
-            warning_parent(dispatcher),
-            &format!("Không thể lưu dữ liệu vào notes.json: {err}"),
+        notify_toast(
+            dispatcher,
+            ToastKind::Error,
+            format!("Không thể lưu dữ liệu vào notes.json: {err}"),
         );
     }
 }
@@ -1792,31 +1818,16 @@ fn flush_for_session_end(dispatcher: &Rc<Dispatcher>, ending_session: bool) {
 
 fn show_deferred_warnings(dispatcher: &Rc<Dispatcher>) {
     let warnings = std::mem::take(&mut dispatcher.state.borrow_mut().deferred_warnings);
-    let parent = warning_parent(dispatcher);
     for warning in warnings {
-        show_warning_box(parent, &warning);
+        notify_toast(dispatcher, ToastKind::Warning, warning);
     }
 }
 
-fn warning_parent(dispatcher: &Rc<Dispatcher>) -> Option<HWND> {
+fn notify_toast(dispatcher: &Rc<Dispatcher>, kind: ToastKind, message: impl Into<String>) {
+    let message = message.into();
     let state = dispatcher.state.borrow();
-    state
-        .manager
-        .as_ref()
-        .filter(|m| m.is_visible())
-        .map(ManagerWindow::hwnd)
-}
-
-fn show_warning_box(parent: Option<HWND>, message: &str) {
-    let wide = to_wide_null(message);
-    // SAFETY: `wide` is a NUL-terminated UTF-16 string alive during `MessageBoxW`.
-    unsafe {
-        let _ = MessageBoxW(
-            parent,
-            PCWSTR(wide.as_ptr()),
-            w!("RiNotes"),
-            MB_OK | MB_ICONWARNING,
-        );
+    if let Some(manager) = &state.manager {
+        manager.show_toast(kind, message);
     }
 }
 

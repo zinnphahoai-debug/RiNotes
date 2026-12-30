@@ -217,6 +217,12 @@ pub enum ManagerHit {
     SettingAutoHidePlus,
     // Studio: Data & About
     OpenDataFolder,
+    // Overlays (Confirm modal & toast banner)
+    ModalBackdrop,
+    ModalCancel,
+    ModalConfirm,
+    ToastClose,
+    ToastBody,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1654,6 +1660,167 @@ pub fn hit_test_studio(layout: &StudioViewLayout, x: f32, y: f32) -> ManagerHit 
     ManagerHit::None
 }
 
+/// Layout geometry for the centered macOS-style confirmation sheet inside the manager window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfirmModalLayout {
+    pub backdrop: RectF,
+    pub card: RectF,
+    pub icon_center: (f32, f32),
+    pub icon_radius: f32,
+    pub title_rect: RectF,
+    pub body_rect: RectF,
+    pub cancel_btn: RectF,
+    pub confirm_btn: RectF,
+}
+
+/// Computes the centered confirmation modal geometry in DIPs, adapting cleanly to narrow windows.
+pub fn compute_confirm_modal_layout(w: f32, h: f32, body_line_estimate: usize) -> ConfirmModalLayout {
+    let safe_w = w.max(240.0);
+    let safe_h = h.max(240.0);
+    let card_w = (safe_w - 40.0).clamp(240.0, 396.0);
+    let lines = body_line_estimate.clamp(1, 5) as f32;
+    let body_h = (lines * 18.0 + 6.0).clamp(36.0, 108.0);
+    let pad_x = 24.0;
+    let pad_top = 24.0;
+    let pad_bottom = 20.0;
+    let icon_r = 22.0;
+    let title_h = 24.0;
+    let btn_h = 34.0;
+    let gap_icon_title = 14.0;
+    let gap_title_body = 8.0;
+    let gap_body_btns = 22.0;
+
+    let card_h = (pad_top + icon_r * 2.0 + gap_icon_title + title_h + gap_title_body + body_h + gap_body_btns + btn_h + pad_bottom)
+        .min((safe_h - 32.0).max(180.0));
+    let left = (safe_w - card_w) * 0.5;
+    let top = (safe_h - card_h) * 0.5;
+    let card = RectF::from_xywh(left, top, card_w, card_h);
+
+    let icon_center = (card.center_x(), top + pad_top + icon_r);
+    let title_top = icon_center.1 + icon_r + gap_icon_title;
+    let title_rect = RectF::from_xywh(left + pad_x, title_top, card_w - pad_x * 2.0, title_h);
+    let body_top = title_rect.bottom + gap_title_body;
+    let btn_top = card.bottom - pad_bottom - btn_h;
+    let actual_body_h = (btn_top - gap_body_btns - body_top).max(24.0);
+    let body_rect = RectF::from_xywh(left + pad_x, body_top, card_w - pad_x * 2.0, actual_body_h);
+
+    let btn_gap = 10.0;
+    let btn_w = (card_w - pad_x * 2.0 - btn_gap) * 0.5;
+    let cancel_btn = RectF::from_xywh(left + pad_x, btn_top, btn_w, btn_h);
+    let confirm_btn = RectF::from_xywh(cancel_btn.right + btn_gap, btn_top, btn_w, btn_h);
+
+    ConfirmModalLayout {
+        backdrop: RectF::from_xywh(0.0, 0.0, safe_w, safe_h),
+        card,
+        icon_center,
+        icon_radius: icon_r,
+        title_rect,
+        body_rect,
+        cancel_btn,
+        confirm_btn,
+    }
+}
+
+/// Estimates wrapped line count for modal body copy (rough heuristic at ~44 chars per line).
+pub fn estimate_modal_body_lines(message: &str) -> usize {
+    message
+        .split('\n')
+        .map(|para| {
+            let chars = para.chars().count();
+            if chars == 0 { 1 } else { chars.div_ceil(44) }
+        })
+        .sum::<usize>()
+        .clamp(2, 5)
+}
+
+pub fn hit_test_confirm_modal(layout: &ConfirmModalLayout, x: f32, y: f32) -> ManagerHit {
+    if layout.confirm_btn.contains(x, y) {
+        ManagerHit::ModalConfirm
+    } else if layout.cancel_btn.contains(x, y) {
+        ManagerHit::ModalCancel
+    } else if layout.card.contains(x, y) {
+        ManagerHit::None
+    } else {
+        ManagerHit::ModalBackdrop
+    }
+}
+
+/// Layout geometry for the floating bottom-center toast banner inside the manager window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToastLayout {
+    pub card: RectF,
+    pub icon_center: (f32, f32),
+    pub icon_radius: f32,
+    pub text_rect: RectF,
+    pub close_btn: RectF,
+}
+
+/// Computes the floating toast banner geometry anchored above the bottom edge of the window.
+pub fn compute_toast_layout(w: f32, h: f32, message: &str) -> ToastLayout {
+    let safe_w = w.max(240.0);
+    let safe_h = h.max(200.0);
+    let max_w = (safe_w - 36.0).clamp(220.0, 500.0);
+    let chars = message.chars().count();
+    let has_newline = message.contains('\n');
+    let ideal_w = (chars as f32 * 6.8 + 86.0).clamp(230.0, max_w);
+    let line_chars = ((ideal_w - 86.0) / 6.5).max(20.0) as usize;
+    let lines = if has_newline {
+        message
+            .split('\n')
+            .map(|p| p.chars().count().max(1).div_ceil(line_chars))
+            .sum::<usize>()
+    } else {
+        chars.max(1).div_ceil(line_chars)
+    }
+    .clamp(1, 4);
+
+    let card_h = match lines {
+        1 => 42.0,
+        2 => 58.0,
+        3 => 74.0,
+        _ => 90.0,
+    };
+    let card_w = ideal_w.min(max_w);
+    let left = (safe_w - card_w) * 0.5;
+    let bottom = (safe_h - 18.0).max(card_h + 12.0);
+    let top = bottom - card_h;
+    let card = RectF::from_xywh(left, top, card_w, card_h);
+
+    let icon_r = 10.0;
+    let icon_center = (left + 22.0, card.center_y());
+    let close_size = 24.0;
+    let close_btn = RectF::from_xywh(
+        card.right - 8.0 - close_size,
+        card.center_y() - close_size * 0.5,
+        close_size,
+        close_size,
+    );
+    let text_rect = RectF::new(
+        icon_center.0 + icon_r + 10.0,
+        card.top + 8.0,
+        close_btn.left - 6.0,
+        card.bottom - 8.0,
+    );
+
+    ToastLayout {
+        card,
+        icon_center,
+        icon_radius: icon_r,
+        text_rect,
+        close_btn,
+    }
+}
+
+pub fn hit_test_toast(layout: &ToastLayout, x: f32, y: f32) -> Option<ManagerHit> {
+    if layout.close_btn.contains(x, y) {
+        Some(ManagerHit::ToastClose)
+    } else if layout.card.contains(x, y) {
+        Some(ManagerHit::ToastBody)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rinotes_core::model::{NoteKind, NoteRect, NoteStyle};
@@ -1805,5 +1972,36 @@ mod tests {
         assert_eq!(format_note_timestamp(1000, 1180), "3 phút trước");
         assert_eq!(format_note_timestamp(1000, 8200), "2 giờ trước");
         assert_eq!(format_note_timestamp(1000, 173_800), "2 ngày trước");
+    }
+
+    #[test]
+    fn confirm_modal_and_toast_layouts_hit_test_cleanly() {
+        let modal = compute_confirm_modal_layout(920.0, 640.0, estimate_modal_body_lines("Bạn có chắc chắn muốn xóa vĩnh viễn \"Ghi chú\"?"));
+        assert!(modal.card.left > 0.0 && modal.card.right < 920.0);
+        assert_eq!(
+            hit_test_confirm_modal(&modal, modal.confirm_btn.center_x(), modal.confirm_btn.center_y()),
+            ManagerHit::ModalConfirm
+        );
+        assert_eq!(
+            hit_test_confirm_modal(&modal, modal.cancel_btn.center_x(), modal.cancel_btn.center_y()),
+            ManagerHit::ModalCancel
+        );
+        assert_eq!(hit_test_confirm_modal(&modal, 10.0, 10.0), ManagerHit::ModalBackdrop);
+        assert_eq!(
+            hit_test_confirm_modal(&modal, modal.card.center_x(), modal.title_rect.center_y()),
+            ManagerHit::None
+        );
+
+        let toast = compute_toast_layout(920.0, 640.0, "Đã áp dụng độ trong suốt cho 3 ghi chú");
+        assert!(toast.card.bottom < 640.0 && toast.card.top > 500.0);
+        assert_eq!(
+            hit_test_toast(&toast, toast.close_btn.center_x(), toast.close_btn.center_y()),
+            Some(ManagerHit::ToastClose)
+        );
+        assert_eq!(
+            hit_test_toast(&toast, toast.text_rect.center_x(), toast.text_rect.center_y()),
+            Some(ManagerHit::ToastBody)
+        );
+        assert_eq!(hit_test_toast(&toast, 10.0, 10.0), None);
     }
 }

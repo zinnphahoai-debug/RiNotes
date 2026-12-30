@@ -31,9 +31,10 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{HRESULT, Result, w};
 
 use crate::mgr_layout::{
-    CARD_ACCENT_BAR_DIP, CARD_FOOTER_HEIGHT_DIP, CARD_RADIUS_DIP, ManagerHit, NotesViewLayout,
-    RectF, SIDEBAR_RADIUS_DIP, STUDIO_GROUP_RADIUS_DIP, StickyCardLayout, StudioSection,
-    StudioViewLayout, VisibilityFilter, WorkspaceShellLayout, format_note_timestamp,
+    CARD_ACCENT_BAR_DIP, CARD_FOOTER_HEIGHT_DIP, CARD_RADIUS_DIP, ConfirmModalLayout, ManagerHit,
+    NotesViewLayout, RectF, SIDEBAR_RADIUS_DIP, STUDIO_GROUP_RADIUS_DIP, StickyCardLayout,
+    StudioSection, StudioViewLayout, ToastLayout, VisibilityFilter, WorkspaceShellLayout,
+    format_note_timestamp,
 };
 use crate::theme::{LOGO_64_BGRA, PaperPalette};
 
@@ -294,6 +295,42 @@ pub struct StudioRenderState<'a> {
     pub pressed: &'a ManagerHit,
 }
 
+/// Semantic severity level for in-app floating toast banners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Success,
+    Info,
+    Warning,
+    Error,
+}
+
+/// Per-frame state for an active floating toast notification banner.
+#[derive(Debug)]
+pub struct ToastRenderState<'a> {
+    pub kind: ToastKind,
+    pub message: &'a str,
+    pub layout: &'a ToastLayout,
+}
+
+/// Per-frame state for an active centered macOS-style confirmation sheet.
+#[derive(Debug)]
+pub struct ConfirmModalRenderState<'a> {
+    pub title: &'a str,
+    pub message: &'a str,
+    pub cancel_label: &'a str,
+    pub confirm_label: &'a str,
+    pub confirm_focused: bool,
+    pub is_destructive: bool,
+    pub layout: &'a ConfirmModalLayout,
+}
+
+/// Optional overlays drawn on top of either Notes or Studio views.
+#[derive(Debug, Default)]
+pub struct OverlayRenderState<'a> {
+    pub confirm_modal: Option<ConfirmModalRenderState<'a>>,
+    pub toast: Option<ToastRenderState<'a>>,
+}
+
 struct TextFormats {
     brand: IDWriteTextFormat,
     toolbar_title: IDWriteTextFormat,
@@ -311,6 +348,7 @@ struct TextFormats {
     ui_semibold_center: IDWriteTextFormat,
     empty_title: IDWriteTextFormat,
     empty_body: IDWriteTextFormat,
+    toast_body: IDWriteTextFormat,
 }
 
 impl TextFormats {
@@ -499,6 +537,15 @@ impl TextFormats {
                 DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
                 false,
             )?,
+            toast_body: make(
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_FONT_STYLE_NORMAL,
+                12.5,
+                DWRITE_WORD_WRAPPING_WRAP,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                true,
+            )?,
         })
     }
 }
@@ -547,6 +594,7 @@ impl D2dManagerRenderer {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_notes(
         &mut self,
         hwnd: HWND,
@@ -555,6 +603,7 @@ impl D2dManagerRenderer {
         dpi: u32,
         layout: &NotesViewLayout,
         state: &NotesRenderState<'_>,
+        overlay: &OverlayRenderState<'_>,
     ) -> Result<()> {
         let pal = UiPalette::for_mode(state.is_dark);
         let (rt, brush, logo) = self.ensure_target(hwnd, pixel_width, pixel_height, dpi)?;
@@ -564,9 +613,11 @@ impl D2dManagerRenderer {
             rt.Clear(Some(&pal.bg_canvas));
         }
         self.draw_notes_scene(&rt, &brush, logo.as_ref(), layout, state, &pal);
+        self.draw_overlay(&rt, &brush, overlay, state.hover, state.pressed, &pal);
         self.finish_draw(rt)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_studio(
         &mut self,
         hwnd: HWND,
@@ -575,6 +626,7 @@ impl D2dManagerRenderer {
         dpi: u32,
         layout: &StudioViewLayout,
         state: &StudioRenderState<'_>,
+        overlay: &OverlayRenderState<'_>,
     ) -> Result<()> {
         let pal = UiPalette::for_mode(state.is_dark);
         let (rt, brush, logo) = self.ensure_target(hwnd, pixel_width, pixel_height, dpi)?;
@@ -584,6 +636,7 @@ impl D2dManagerRenderer {
             rt.Clear(Some(&pal.bg_canvas));
         }
         self.draw_studio_scene(&rt, &brush, logo.as_ref(), layout, state, &pal);
+        self.draw_overlay(&rt, &brush, overlay, state.hover, state.pressed, &pal);
         self.finish_draw(rt)
     }
 
@@ -2613,6 +2666,247 @@ impl D2dManagerRenderer {
                 Default::default(),
             );
         }
+    }
+
+    fn draw_overlay(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        overlay: &OverlayRenderState<'_>,
+        hover: &ManagerHit,
+        pressed: &ManagerHit,
+        pal: &UiPalette,
+    ) {
+        if let Some(modal) = &overlay.confirm_modal {
+            self.draw_confirm_modal(rt, brush, modal, hover, pressed, pal);
+        }
+        if let Some(toast) = &overlay.toast {
+            self.draw_toast(rt, brush, toast, hover, pressed, pal);
+        }
+    }
+
+    fn draw_confirm_modal(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        modal: &ConfirmModalRenderState<'_>,
+        hover: &ManagerHit,
+        pressed: &ManagerHit,
+        pal: &UiPalette,
+    ) {
+        let layout = modal.layout;
+        let backdrop_color = if pal.is_dark {
+            rgba(0, 0, 0, 0.56)
+        } else {
+            rgba(0, 0, 0, 0.30)
+        };
+        let bd = to_d2d_rect(layout.backdrop);
+        // SAFETY: `rt` and `brush` are live during `BeginDraw`..`EndDraw`.
+        unsafe {
+            brush.SetColor(&backdrop_color);
+            rt.FillRectangle(&bd, brush);
+        }
+
+        // Layered soft shadow beneath the floating alert sheet.
+        let card = layout.card;
+        let radius = 16.0;
+        let s1 = RectF::from_xywh(card.left - 2.0, card.top + 8.0, card.width() + 4.0, card.height() + 4.0);
+        let s2 = RectF::from_xywh(card.left + 1.0, card.top + 3.0, card.width() - 2.0, card.height() + 1.0);
+        fill_round_rect(rt, brush, s1, radius + 2.0, rgba(0, 0, 0, if pal.is_dark { 0.36 } else { 0.14 }));
+        fill_round_rect(rt, brush, s2, radius + 1.0, rgba(0, 0, 0, if pal.is_dark { 0.24 } else { 0.08 }));
+
+        // Main card surface + specular edge + hairline border.
+        let surface = if pal.is_dark { rgb(0x2C, 0x2C, 0x2F) } else { rgb(0xFF, 0xFF, 0xFF) };
+        fill_round_rect(rt, brush, card, radius, surface);
+        stroke_round_rect(rt, brush, card, radius, pal.border_subtle, 1.0);
+        let spec_y = card.top + 1.0;
+        draw_line(
+            rt,
+            brush,
+            card.left + radius,
+            spec_y,
+            card.right - radius,
+            spec_y,
+            pal.specular_top,
+            1.0,
+            None,
+        );
+
+        // Semantic icon badge.
+        let (icx, icy) = layout.icon_center;
+        let (badge_bg, badge_fg) = if modal.is_destructive {
+            if pal.is_dark {
+                (rgba(255, 69, 58, 0.20), rgb(0xFF, 0x69, 0x61))
+            } else {
+                (rgba(255, 59, 48, 0.12), rgb(0xDC, 0x26, 0x26))
+            }
+        } else if pal.is_dark {
+            (rgba(245, 158, 11, 0.20), rgb(0xFB, 0xBF, 0x24))
+        } else {
+            (rgba(217, 119, 6, 0.13), rgb(0xB4, 0x53, 0x09))
+        };
+        fill_circle(rt, brush, icx, icy, layout.icon_radius, badge_bg);
+        stroke_circle(rt, brush, icx, icy, layout.icon_radius, with_alpha(badge_fg, 0.28), 1.0);
+
+        if modal.is_destructive {
+            // Minimalist vector trash icon.
+            let lid_y = icy - 6.0;
+            draw_line(rt, brush, icx - 7.5, lid_y, icx + 7.5, lid_y, badge_fg, 1.6, Some(&self.round_stroke));
+            draw_line(rt, brush, icx - 3.0, lid_y - 3.0, icx + 3.0, lid_y - 3.0, badge_fg, 1.6, Some(&self.round_stroke));
+            draw_line(rt, brush, icx - 3.0, lid_y - 3.0, icx - 3.5, lid_y, badge_fg, 1.4, Some(&self.round_stroke));
+            draw_line(rt, brush, icx + 3.0, lid_y - 3.0, icx + 3.5, lid_y, badge_fg, 1.4, Some(&self.round_stroke));
+            let bin = RectF::from_xywh(icx - 5.5, lid_y + 1.5, 11.0, 11.5);
+            stroke_round_rect(rt, brush, bin, 2.2, badge_fg, 1.5);
+            draw_line(rt, brush, icx - 2.0, lid_y + 4.8, icx - 2.0, lid_y + 9.8, badge_fg, 1.3, Some(&self.round_stroke));
+            draw_line(rt, brush, icx + 2.0, lid_y + 4.8, icx + 2.0, lid_y + 9.8, badge_fg, 1.3, Some(&self.round_stroke));
+        } else {
+            // Exclamation mark vector icon.
+            draw_line(rt, brush, icx, icy - 7.5, icx, icy + 2.0, badge_fg, 2.2, Some(&self.round_stroke));
+            fill_circle(rt, brush, icx, icy + 6.8, 1.6, badge_fg);
+        }
+
+        // Title & body.
+        self.draw_text(rt, brush, modal.title, &self.formats.empty_title, layout.title_rect, pal.text_primary);
+        self.draw_text(rt, brush, modal.message, &self.formats.empty_body, layout.body_rect, pal.text_secondary);
+
+        // Secondary button (Cancel).
+        let cancel_bg = if *pressed == ManagerHit::ModalCancel {
+            pal.bg_press
+        } else if *hover == ManagerHit::ModalCancel {
+            if pal.is_dark { rgb(0x47, 0x47, 0x4B) } else { rgb(0xDC, 0xDC, 0xE2) }
+        } else {
+            pal.bg_control
+        };
+        fill_round_rect(rt, brush, layout.cancel_btn, 8.0, cancel_bg);
+        stroke_round_rect(rt, brush, layout.cancel_btn, 8.0, pal.border_subtle, 1.0);
+        if !modal.confirm_focused {
+            let ring = RectF::new(
+                layout.cancel_btn.left - 2.0,
+                layout.cancel_btn.top - 2.0,
+                layout.cancel_btn.right + 2.0,
+                layout.cancel_btn.bottom + 2.0,
+            );
+            stroke_round_rect(rt, brush, ring, 9.5, with_alpha(pal.accent, 0.72), 1.5);
+        }
+        self.draw_text(rt, brush, modal.cancel_label, &self.formats.ui_semibold_center, layout.cancel_btn, pal.text_primary);
+
+        // Primary button (Confirm / Destructive).
+        let (confirm_base, confirm_hover, confirm_press, confirm_fg) = if modal.is_destructive {
+            if pal.is_dark {
+                (rgb(0xE0, 0x3E, 0x36), rgb(0xF0, 0x4E, 0x45), rgb(0xC9, 0x31, 0x2A), rgb(0xFF, 0xFF, 0xFF))
+            } else {
+                (rgb(0xE5, 0x39, 0x35), rgb(0xD3, 0x2F, 0x2F), rgb(0xB7, 0x1C, 0x1C), rgb(0xFF, 0xFF, 0xFF))
+            }
+        } else {
+            (pal.accent, pal.accent_hover, rgb(0xD4, 0xA6, 0x24), pal.accent_on_fill)
+        };
+        let confirm_bg = if *pressed == ManagerHit::ModalConfirm {
+            confirm_press
+        } else if *hover == ManagerHit::ModalConfirm {
+            confirm_hover
+        } else {
+            confirm_base
+        };
+        fill_round_rect(rt, brush, layout.confirm_btn, 8.0, confirm_bg);
+        if modal.confirm_focused {
+            let ring = RectF::new(
+                layout.confirm_btn.left - 2.0,
+                layout.confirm_btn.top - 2.0,
+                layout.confirm_btn.right + 2.0,
+                layout.confirm_btn.bottom + 2.0,
+            );
+            stroke_round_rect(rt, brush, ring, 9.5, with_alpha(confirm_base, 0.72), 1.5);
+        }
+        self.draw_text(rt, brush, modal.confirm_label, &self.formats.ui_semibold_center, layout.confirm_btn, confirm_fg);
+    }
+
+    fn draw_toast(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        toast: &ToastRenderState<'_>,
+        hover: &ManagerHit,
+        pressed: &ManagerHit,
+        pal: &UiPalette,
+    ) {
+        let layout = toast.layout;
+        let card = layout.card;
+        let radius = 12.0;
+
+        // Soft elevation shadow.
+        let s1 = RectF::from_xywh(card.left - 1.0, card.top + 5.0, card.width() + 2.0, card.height() + 2.0);
+        fill_round_rect(rt, brush, s1, radius + 1.0, rgba(0, 0, 0, if pal.is_dark { 0.40 } else { 0.14 }));
+
+        let (bg, border, icon_bg, icon_fg) = match toast.kind {
+            ToastKind::Success => {
+                if pal.is_dark {
+                    (rgb(0x28, 0x2F, 0x2A), rgba(74, 222, 128, 0.30), rgba(48, 209, 88, 0.22), rgb(0x4A, 0xDE, 0x80))
+                } else {
+                    (rgb(0xF6, 0xFD, 0xF8), rgba(21, 122, 52, 0.22), rgb(0xE3, 0xF5, 0xE9), rgb(0x15, 0x7A, 0x34))
+                }
+            }
+            ToastKind::Info => {
+                if pal.is_dark {
+                    (rgb(0x26, 0x2C, 0x34), rgba(96, 165, 250, 0.30), rgba(96, 165, 250, 0.22), rgb(0x60, 0xA5, 0xFA))
+                } else {
+                    (rgb(0xF5, 0xF9, 0xFF), rgba(37, 99, 235, 0.20), rgb(0xE6, 0xF0, 0xFF), rgb(0x25, 0x63, 0xEB))
+                }
+            }
+            ToastKind::Warning => {
+                if pal.is_dark {
+                    (rgb(0x32, 0x2D, 0x22), rgba(251, 191, 36, 0.34), rgba(245, 158, 11, 0.22), rgb(0xFB, 0xBF, 0x24))
+                } else {
+                    (rgb(0xFF, 0xFB, 0xF0), rgba(217, 119, 6, 0.25), rgb(0xFE, 0xF3, 0xC7), rgb(0xB4, 0x53, 0x09))
+                }
+            }
+            ToastKind::Error => {
+                if pal.is_dark {
+                    (rgb(0x34, 0x25, 0x26), rgba(255, 105, 97, 0.34), rgba(255, 69, 58, 0.24), rgb(0xFF, 0x69, 0x61))
+                } else {
+                    (rgb(0xFF, 0xF5, 0xF5), rgba(220, 38, 38, 0.24), rgb(0xFE, 0xE2, 0xE2), rgb(0xDC, 0x26, 0x26))
+                }
+            }
+        };
+
+        fill_round_rect(rt, brush, card, radius, bg);
+        stroke_round_rect(rt, brush, card, radius, border, 1.0);
+
+        let (icx, icy) = layout.icon_center;
+        fill_circle(rt, brush, icx, icy, layout.icon_radius, icon_bg);
+
+        match toast.kind {
+            ToastKind::Success => {
+                draw_line(rt, brush, icx - 4.2, icy + 0.3, icx - 1.2, icy + 3.2, icon_fg, 1.8, Some(&self.round_stroke));
+                draw_line(rt, brush, icx - 1.2, icy + 3.2, icx + 4.4, icy - 3.0, icon_fg, 1.8, Some(&self.round_stroke));
+            }
+            ToastKind::Info => {
+                fill_circle(rt, brush, icx, icy - 3.6, 1.15, icon_fg);
+                draw_line(rt, brush, icx, icy - 0.8, icx, icy + 4.3, icon_fg, 1.8, Some(&self.round_stroke));
+            }
+            ToastKind::Warning | ToastKind::Error => {
+                draw_line(rt, brush, icx, icy - 4.4, icx, icy + 1.0, icon_fg, 1.8, Some(&self.round_stroke));
+                fill_circle(rt, brush, icx, icy + 4.2, 1.15, icon_fg);
+            }
+        }
+
+        self.draw_text(rt, brush, toast.message, &self.formats.toast_body, layout.text_rect, pal.text_primary);
+
+        // Close button hover pill + X glyph.
+        if *pressed == ManagerHit::ToastClose {
+            fill_round_rect(rt, brush, layout.close_btn, 6.0, pal.bg_press);
+        } else if *hover == ManagerHit::ToastClose {
+            fill_round_rect(rt, brush, layout.close_btn, 6.0, pal.bg_hover);
+        }
+        let ccx = layout.close_btn.center_x();
+        let ccy = layout.close_btn.center_y();
+        let ch = 4.0;
+        let x_col = if *hover == ManagerHit::ToastClose {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+        draw_line(rt, brush, ccx - ch, ccy - ch, ccx + ch, ccy + ch, x_col, 1.5, Some(&self.round_stroke));
+        draw_line(rt, brush, ccx - ch, ccy + ch, ccx + ch, ccy - ch, x_col, 1.5, Some(&self.round_stroke));
     }
 
     fn draw_plus_icon(

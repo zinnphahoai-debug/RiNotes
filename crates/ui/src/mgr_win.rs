@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -26,34 +27,39 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDp
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_OEM_COMMA, VK_RETURN, VK_RIGHT,
-    VK_UP,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CREATESTRUCTW, CS_DBLCLKS, CallWindowProcW, CreatePopupMenu, CreateWindowExW,
     DefWindowProcW, DestroyWindow, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
     GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetSystemMetrics, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, HMENU, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW,
-    IDC_HAND, IDC_IBEAM, IDYES, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MF_SEPARATOR, MF_STRING, MINMAXINFO, MessageBoxW,
-    MoveWindow, PostMessageW, RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED,
-    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT,
-    WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    IDC_HAND, IDC_IBEAM, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
+    MF_SEPARATOR, MF_STRING, MINMAXINFO, MoveWindow, PostMessageW, RegisterClassExW, SM_CXICON,
+    SM_CXSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::mgr_layout::{
     DEFAULT_MANAGER_HEIGHT_DIP, DEFAULT_MANAGER_WIDTH_DIP, MIN_MANAGER_HEIGHT_DIP,
     MIN_MANAGER_WIDTH_DIP, ManagerHit, ManagerTab, NotesViewLayout, RectF, StudioSection,
-    StudioViewLayout, VisibilityFilter, compute_filter_counts, compute_notes_view,
-    compute_studio_view, hit_test_notes, hit_test_studio, opacity_from_vertical_slider,
+    StudioViewLayout, VisibilityFilter, compute_confirm_modal_layout, compute_filter_counts,
+    compute_notes_view, compute_studio_view, compute_toast_layout, estimate_modal_body_lines,
+    hit_test_confirm_modal, hit_test_notes, hit_test_studio, hit_test_toast,
+    opacity_from_vertical_slider,
 };
-use crate::mgr_paint::{D2dManagerRenderer, NotesRenderState, StudioRenderState};
+use crate::mgr_paint::{
+    ConfirmModalRenderState, D2dManagerRenderer, NotesRenderState, OverlayRenderState,
+    StudioRenderState, ToastRenderState,
+};
+pub use crate::mgr_paint::ToastKind;
 use crate::theme::{create_ui_font, rgb_colorref, scale_dip};
 use crate::to_wide_null;
 
@@ -75,6 +81,8 @@ const WM_APP_OPEN_STUDIO: u32 = WM_APP + 13;
 const WM_APP_ESCAPE: u32 = WM_APP + 14;
 const SAVED_BADGE_TIMER_ID: usize = 10;
 const SAVED_BADGE_DURATION_MS: u32 = 2000;
+const TOAST_TIMER_ID: usize = 11;
+const MAX_QUEUED_TOASTS: usize = 6;
 
 const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
 const DWMWA_CAPTION_COLOR: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(35);
@@ -121,6 +129,19 @@ struct EditSubclassState {
     parent: HWND,
 }
 
+struct ConfirmModalState {
+    note_id: NoteId,
+    title: String,
+    message: String,
+    confirm_focused: bool,
+}
+
+struct ToastItem {
+    kind: ToastKind,
+    message: String,
+    duration_ms: u32,
+}
+
 struct ManagerInner {
     renderer: D2dManagerRenderer,
     search_edit: HWND,
@@ -150,6 +171,9 @@ struct ManagerInner {
     opacity_drag_initial: Option<u8>,
     tracking_mouse: bool,
     show_saved_badge: bool,
+    confirm_modal: Option<ConfirmModalState>,
+    active_toast: Option<ToastItem>,
+    toast_queue: VecDeque<ToastItem>,
 }
 
 impl ManagerInner {
@@ -287,6 +311,9 @@ impl ManagerWindow {
                 opacity_drag_initial: None,
                 tracking_mouse: false,
                 show_saved_badge: false,
+                confirm_modal: None,
+                active_toast: None,
+                toast_queue: VecDeque::new(),
             }),
         });
 
@@ -407,12 +434,32 @@ impl ManagerWindow {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
         }
+        let pending_toast_dur = window_state(self.hwnd).and_then(|state| {
+            let mut inner = state.inner.borrow_mut();
+            if inner.active_toast.is_none()
+                && let Some(next) = inner.toast_queue.pop_front()
+            {
+                inner.active_toast = Some(next);
+            }
+            inner.active_toast.as_ref().map(|t| t.duration_ms)
+        });
+        if let Some(duration_ms) = pending_toast_dur {
+            // SAFETY: `self.hwnd` is valid; arms/resumes the toast timer once visible.
+            unsafe {
+                if !self.hwnd.0.is_null() && IsWindow(Some(self.hwnd)).as_bool() {
+                    let _ = SetTimer(Some(self.hwnd), TOAST_TIMER_ID, duration_ms, None);
+                }
+            }
+        }
         invalidate(self.hwnd);
     }
 
     pub fn hide(&self) {
-        // SAFETY: `self.hwnd` is valid for the lifetime of `self`.
+        // SAFETY: `self.hwnd` is valid; pause toast timer while hidden so alerts are not missed.
         unsafe {
+            if !self.hwnd.0.is_null() && IsWindow(Some(self.hwnd)).as_bool() {
+                let _ = KillTimer(Some(self.hwnd), TOAST_TIMER_ID);
+            }
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
@@ -493,6 +540,51 @@ impl ManagerWindow {
             was_shown && inner.tab == ManagerTab::Settings
         });
         if repaint {
+            invalidate(self.hwnd);
+        }
+    }
+
+    /// Shows an in-app macOS-style toast banner synchronized with the window's Light/Dark theme.
+    pub fn show_toast(&self, kind: ToastKind, message: impl Into<String>) {
+        let message = message.into();
+        if message.trim().is_empty() {
+            return;
+        }
+        let item = ToastItem {
+            kind,
+            message,
+            duration_ms: toast_duration_ms(kind),
+        };
+        let arm_duration = window_state(self.hwnd).and_then(|state| {
+            let mut inner = state.inner.borrow_mut();
+            let replace_now = match &inner.active_toast {
+                None => true,
+                Some(active) => {
+                    matches!(active.kind, ToastKind::Success | ToastKind::Info)
+                        && matches!(item.kind, ToastKind::Success | ToastKind::Info)
+                }
+            };
+            if replace_now {
+                let dur = item.duration_ms;
+                inner.active_toast = Some(item);
+                Some(dur)
+            } else {
+                if inner.toast_queue.len() >= MAX_QUEUED_TOASTS {
+                    inner.toast_queue.pop_front();
+                }
+                inner.toast_queue.push_back(item);
+                None
+            }
+        });
+        if let Some(duration_ms) = arm_duration
+            && self.is_visible()
+        {
+            // SAFETY: `self.hwnd` is valid; arms/resets the one-shot toast auto-dismiss timer.
+            unsafe {
+                if !self.hwnd.0.is_null() && IsWindow(Some(self.hwnd)).as_bool() {
+                    let _ = SetTimer(Some(self.hwnd), TOAST_TIMER_ID, duration_ms, None);
+                }
+            }
             invalidate(self.hwnd);
         }
     }
@@ -906,6 +998,9 @@ fn sync_search_edit(hwnd: HWND) {
         if inner.search_edit.0.is_null() {
             return None;
         }
+        if inner.confirm_modal.is_some() {
+            return Some((inner.search_edit, inner.dpi, None));
+        }
         let (w, h) = client_dip?;
         let edit_rect = match inner.tab {
             ManagerTab::Notes => {
@@ -967,6 +1062,11 @@ fn focus_search_edit(hwnd: HWND) {
 fn handle_escape_action(hwnd: HWND) {
     let action = window_state(hwnd).map(|state| {
         let mut inner = state.inner.borrow_mut();
+        if inner.confirm_modal.take().is_some() {
+            inner.hovered = ManagerHit::None;
+            inner.pressed = ManagerHit::None;
+            return (3u8, false, HWND::default());
+        }
         if inner.search_focused || inner.has_search_text {
             let had_text = inner.has_search_text;
             inner.has_search_text = false;
@@ -997,7 +1097,7 @@ fn handle_escape_action(hwnd: HWND) {
                 }
                 invalidate(hwnd);
             }
-            2 => {
+            2 | 3 => {
                 sync_search_edit(hwnd);
                 invalidate(hwnd);
             }
@@ -1034,6 +1134,17 @@ fn hit_test_current(hwnd: HWND, x_dip: f32, y_dip: f32) -> ManagerHit {
     };
     window_state(hwnd).map_or(ManagerHit::None, |state| {
         let inner = state.inner.borrow();
+        if let Some(modal) = &inner.confirm_modal {
+            let modal_layout =
+                compute_confirm_modal_layout(w, h, estimate_modal_body_lines(&modal.message));
+            return hit_test_confirm_modal(&modal_layout, x_dip, y_dip);
+        }
+        if let Some(toast) = &inner.active_toast {
+            let toast_layout = compute_toast_layout(w, h, &toast.message);
+            if let Some(hit) = hit_test_toast(&toast_layout, x_dip, y_dip) {
+                return hit;
+            }
+        }
         match inner.tab {
             ManagerTab::Notes => {
                 let layout = inner.notes_layout(w, h);
@@ -1045,6 +1156,50 @@ fn hit_test_current(hwnd: HWND, x_dip: f32, y_dip: f32) -> ManagerHit {
             }
         }
     })
+}
+
+fn toast_duration_ms(kind: ToastKind) -> u32 {
+    match kind {
+        ToastKind::Success => 3000,
+        ToastKind::Info => 3500,
+        ToastKind::Warning => 6000,
+        ToastKind::Error => 7000,
+    }
+}
+
+fn advance_toast(hwnd: HWND) {
+    let next_dur = window_state(hwnd).and_then(|state| {
+        let mut inner = state.inner.borrow_mut();
+        if let Some(next) = inner.toast_queue.pop_front() {
+            let dur = next.duration_ms;
+            inner.active_toast = Some(next);
+            Some(dur)
+        } else {
+            inner.active_toast = None;
+            None
+        }
+    });
+    // SAFETY: `hwnd` is valid; either kill or re-arm the one-shot toast timer.
+    unsafe {
+        if let Some(dur) = next_dur {
+            let _ = SetTimer(Some(hwnd), TOAST_TIMER_ID, dur, None);
+        } else {
+            let _ = KillTimer(Some(hwnd), TOAST_TIMER_ID);
+        }
+    }
+    invalidate(hwnd);
+}
+
+fn close_confirm_modal(hwnd: HWND) -> Option<NoteId> {
+    let note_id = window_state(hwnd).and_then(|state| {
+        let mut inner = state.inner.borrow_mut();
+        inner.hovered = ManagerHit::None;
+        inner.pressed = ManagerHit::None;
+        inner.confirm_modal.take().map(|m| m.note_id)
+    });
+    sync_search_edit(hwnd);
+    invalidate(hwnd);
+    note_id
 }
 
 fn paint_manager(hwnd: HWND) {
@@ -1063,16 +1218,50 @@ fn paint_manager(hwnd: HWND) {
     }
 
     if let Some(state) = window_state(hwnd) {
-        let mut inner = state.inner.borrow_mut();
+        let mut inner_guard = state.inner.borrow_mut();
+        let inner = &mut *inner_guard;
         let dpi = inner.dpi;
         let w = px_to_dip(pw, dpi);
         let h = px_to_dip(ph, dpi);
         let is_dark = inner.is_dark();
 
+        let modal_layout = inner.confirm_modal.as_ref().map(|m| {
+            compute_confirm_modal_layout(w, h, estimate_modal_body_lines(&m.message))
+        });
+        let toast_layout = inner
+            .active_toast
+            .as_ref()
+            .map(|t| compute_toast_layout(w, h, &t.message));
+
+        let confirm_state = match (&inner.confirm_modal, &modal_layout) {
+            (Some(m), Some(layout)) => Some(ConfirmModalRenderState {
+                title: &m.title,
+                message: &m.message,
+                cancel_label: "Hủy",
+                confirm_label: "Xóa vĩnh viễn",
+                confirm_focused: m.confirm_focused,
+                is_destructive: true,
+                layout,
+            }),
+            _ => None,
+        };
+        let toast_state = match (&inner.active_toast, &toast_layout) {
+            (Some(t), Some(layout)) => Some(ToastRenderState {
+                kind: t.kind,
+                message: &t.message,
+                layout,
+            }),
+            _ => None,
+        };
+        let overlay = OverlayRenderState {
+            confirm_modal: confirm_state,
+            toast: toast_state,
+        };
+
         match inner.tab {
             ManagerTab::Notes => {
                 let layout = inner.notes_layout(w, h);
-                inner.notes_scroll_y = layout.scroll_y;
+                let scroll_y = layout.scroll_y;
                 let hovered_card = hovered_card_id(&inner.hovered).map(str::to_string);
                 let selected_card = inner.selected_note_id.clone();
                 let total_notes_count = inner.notes.len();
@@ -1081,38 +1270,50 @@ fn paint_manager(hwnd: HWND) {
                     filter: inner.filter,
                     search_focused: inner.search_focused,
                     has_search_text: inner.has_search_text,
-                    hover: &inner.hovered.clone(),
-                    pressed: &inner.pressed.clone(),
+                    hover: &inner.hovered,
+                    pressed: &inner.pressed,
                     hovered_card: hovered_card.as_deref(),
                     selected_card: selected_card.as_deref(),
                     total_notes_count,
                     now_secs: now_unix_secs(),
                 };
-                let _ = inner
-                    .renderer
-                    .render_notes(hwnd, pw as u32, ph as u32, dpi, &layout, &rstate);
+                let _ = inner.renderer.render_notes(
+                    hwnd,
+                    pw as u32,
+                    ph as u32,
+                    dpi,
+                    &layout,
+                    &rstate,
+                    &overlay,
+                );
+                inner.notes_scroll_y = scroll_y;
             }
             ManagerTab::Settings => {
                 let layout = inner.studio_layout(w, h);
-                inner.studio_scroll_y = layout.scroll_y;
+                let scroll_y = layout.scroll_y;
                 let settings_clone = inner.settings.clone();
                 let data_dir = inner.data_dir.clone();
                 let saved_badge = inner.show_saved_badge;
                 let has_search_text = inner.has_search_text;
-                let hover = inner.hovered.clone();
-                let pressed = inner.pressed.clone();
                 let rstate = StudioRenderState {
                     is_dark,
                     settings: &settings_clone,
                     data_dir_display: &data_dir,
                     saved_badge_visible: saved_badge,
                     has_search_text,
-                    hover: &hover,
-                    pressed: &pressed,
+                    hover: &inner.hovered,
+                    pressed: &inner.pressed,
                 };
-                let _ = inner
-                    .renderer
-                    .render_studio(hwnd, pw as u32, ph as u32, dpi, &layout, &rstate);
+                let _ = inner.renderer.render_studio(
+                    hwnd,
+                    pw as u32,
+                    ph as u32,
+                    dpi,
+                    &layout,
+                    &rstate,
+                    &overlay,
+                );
+                inner.studio_scroll_y = scroll_y;
             }
         }
     }
@@ -1192,28 +1393,29 @@ fn show_card_context_menu(hwnd: HWND, note_id: &str, client_x: i32, client_y: i3
 }
 
 fn confirm_and_delete_note(hwnd: HWND, note_id: &str) {
-    let title = window_state(hwnd).and_then(|state| {
-        state
-            .inner
-            .borrow()
+    let changed = window_state(hwnd).is_some_and(|state| {
+        let mut inner = state.inner.borrow_mut();
+        let label = inner
             .notes
             .iter()
             .find(|n| n.id == note_id)
             .map(|n| derive_title(&n.content, DEFAULT_TITLE_MAX_CHARS))
+            .unwrap_or_else(|| "ghi chú này".to_string());
+        inner.confirm_modal = Some(ConfirmModalState {
+            note_id: note_id.to_string(),
+            title: "Xóa ghi chú?".to_string(),
+            message: format!(
+                "Bạn có chắc chắn muốn xóa vĩnh viễn \"{label}\"?\nThao tác này không thể hoàn tác."
+            ),
+            confirm_focused: false,
+        });
+        inner.hovered = ManagerHit::None;
+        inner.pressed = ManagerHit::None;
+        true
     });
-    let label = title.unwrap_or_else(|| "ghi chú này".to_string());
-    let prompt = to_wide_null(&format!("Bạn có chắc chắn muốn xóa vĩnh viễn \"{label}\"?"));
-    // SAFETY: `hwnd` is valid and `prompt` is NUL-terminated UTF-16.
-    let res = unsafe {
-        MessageBoxW(
-            Some(hwnd),
-            PCWSTR(prompt.as_ptr()),
-            w!("Xác nhận xóa ghi chú"),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        )
-    };
-    if res == IDYES {
-        emit_event(hwnd, ManagerUiEvent::DeleteNote(note_id.to_string()));
+    if changed {
+        sync_search_edit(hwnd);
+        invalidate(hwnd);
     }
 }
 
@@ -1282,6 +1484,17 @@ fn move_card_selection(hwnd: HWND, delta: isize) {
 
 fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
     match hit {
+        ManagerHit::ModalCancel | ManagerHit::ModalBackdrop => {
+            let _ = close_confirm_modal(hwnd);
+        }
+        ManagerHit::ModalConfirm => {
+            if let Some(note_id) = close_confirm_modal(hwnd) {
+                emit_event(hwnd, ManagerUiEvent::DeleteNote(note_id));
+            }
+        }
+        ManagerHit::ToastClose | ManagerHit::ToastBody => {
+            advance_toast(hwnd);
+        }
         ManagerHit::ToggleSidebar => {
             let Some((w, _)) = client_size_dip(hwnd) else {
                 return;
@@ -1666,7 +1879,7 @@ unsafe extern "system" fn manager_wnd_proc(
                 };
                 let cursor_id = match hit {
                     ManagerHit::SearchBox => IDC_IBEAM,
-                    ManagerHit::None => IDC_ARROW,
+                    ManagerHit::None | ManagerHit::ModalBackdrop => IDC_ARROW,
                     _ => IDC_HAND,
                 };
                 // SAFETY: Loads a standard shared system cursor constant.
@@ -1722,6 +1935,8 @@ unsafe extern "system" fn manager_wnd_proc(
                     state.inner.borrow_mut().show_saved_badge = false;
                 }
                 invalidate(hwnd);
+            } else if wparam.0 == TOAST_TIMER_ID {
+                advance_toast(hwnd);
             }
             LRESULT(0)
         }
@@ -1750,6 +1965,34 @@ unsafe extern "system" fn manager_wnd_proc(
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
+            let modal_state = window_state(hwnd).and_then(|s| {
+                s.inner
+                    .borrow()
+                    .confirm_modal
+                    .as_ref()
+                    .map(|m| m.confirm_focused)
+            });
+            if let Some(confirm_focused) = modal_state {
+                if vk == VK_ESCAPE.0 {
+                    let _ = close_confirm_modal(hwnd);
+                } else if vk == VK_TAB.0 || vk == VK_LEFT.0 || vk == VK_RIGHT.0 {
+                    if let Some(state) = window_state(hwnd)
+                        && let Some(modal) = state.inner.borrow_mut().confirm_modal.as_mut()
+                    {
+                        modal.confirm_focused = !modal.confirm_focused;
+                    }
+                    invalidate(hwnd);
+                } else if vk == VK_RETURN.0 {
+                    if confirm_focused {
+                        if let Some(note_id) = close_confirm_modal(hwnd) {
+                            emit_event(hwnd, ManagerUiEvent::DeleteNote(note_id));
+                        }
+                    } else {
+                        let _ = close_confirm_modal(hwnd);
+                    }
+                }
+                return LRESULT(0);
+            }
             if is_ctrl_down() && vk == b'F' as u16 {
                 focus_search_edit(hwnd);
                 return LRESULT(0);
@@ -2060,6 +2303,9 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
+            if window_state(hwnd).is_some_and(|s| s.inner.borrow().confirm_modal.is_some()) {
+                return LRESULT(0);
+            }
             let (px, py) = extract_signed_coords(lparam);
             let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
             let hit = hit_test_current(hwnd, px_to_dip(px, dpi), px_to_dip(py, dpi));
@@ -2069,6 +2315,9 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
+            if window_state(hwnd).is_some_and(|s| s.inner.borrow().confirm_modal.is_some()) {
+                return LRESULT(0);
+            }
             let (px, py) = extract_signed_coords(lparam);
             let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
             let hit = hit_test_current(hwnd, px_to_dip(px, dpi), px_to_dip(py, dpi));
@@ -2078,6 +2327,9 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
+            if window_state(hwnd).is_some_and(|s| s.inner.borrow().confirm_modal.is_some()) {
+                return LRESULT(0);
+            }
             let delta = hiword(wparam.0) as i16;
             if delta == 0 {
                 return LRESULT(0);
