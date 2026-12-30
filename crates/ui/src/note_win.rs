@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use rinotes_core::geometry::{BUBBLE_SIZE_DIP, ROLLED_UP_HEIGHT_DIP};
 use rinotes_core::model::{Note, NoteId, NoteRect, Visibility};
-use rinotes_core::settings::{MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH};
+use rinotes_core::settings::{MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH, NoteBorderStyle};
 use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
 use rinotes_platform::raii::{OwnedHBitmap, OwnedHFont, OwnedHMenu};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -67,6 +67,7 @@ const CMD_HIDE_NOTE: usize = 3;
 const CMD_OPEN_MANAGER: usize = 4;
 const CMD_EXPAND_BUBBLE: usize = 5;
 const CMD_OPACITY: usize = 6;
+const CMD_CYCLE_THEME: usize = 7;
 const BUBBLE_DRAG_THRESHOLD_PX: i32 = 5;
 
 static RICHEDIT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
@@ -84,6 +85,7 @@ pub enum NoteUiEvent {
     FocusLost { id: NoteId },
     CollapseToBubble { id: NoteId },
     ExpandFromBubble { id: NoteId },
+    CycleTheme { id: NoteId },
     OpenOpacityPopup { id: NoteId, anchor_pt: Option<(i32, i32)> },
     HideRequested { id: NoteId },
     NewNoteFrom { id: NoteId },
@@ -108,6 +110,7 @@ struct NoteInner {
     dpi: u32,
     visibility: Visibility,
     theme_name: String,
+    border_style: NoteBorderStyle,
     layout: NoteLayoutMetrics,
     title: String,
     show_hover_buttons: bool,
@@ -166,7 +169,11 @@ pub struct NoteWindow {
 
 impl NoteWindow {
     /// Creates a hidden floating note window initialized from `note` (call `show_*` to display).
-    pub fn create(note: &Note, event_sink: NoteEventSink) -> windows::core::Result<Self> {
+    pub fn create(
+        note: &Note,
+        border_style: NoteBorderStyle,
+        event_sink: NoteEventSink,
+    ) -> windows::core::Result<Self> {
         ensure_richedit_loaded()?;
         ensure_note_class_registered()?;
 
@@ -198,6 +205,7 @@ impl NoteWindow {
                 dpi: initial_dpi,
                 visibility: note.visibility,
                 theme_name: note.style.theme.clone(),
+                border_style,
                 layout: initial_layout,
                 title: derive_title(&note.content, DEFAULT_TITLE_MAX_CHARS),
                 show_hover_buttons: false,
@@ -608,6 +616,16 @@ impl NoteWindow {
         }
     }
 
+    pub fn set_border_style(&self, border_style: NoteBorderStyle) {
+        if let Some(state) = window_state(self.hwnd) {
+            state.inner.borrow_mut().border_style = border_style;
+        }
+        // SAFETY: `self.hwnd` is valid; request repaint without erasing background.
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
     pub fn current_content(&self) -> String {
         let Some(editor_hwnd) = window_state(self.hwnd).map(|s| s.inner.borrow().editor_hwnd)
         else {
@@ -912,6 +930,7 @@ fn show_context_menu(hwnd: HWND) {
 
     if visibility == Visibility::Bubble {
         if !append_menu_item(menu.get(), CMD_EXPAND_BUBBLE, "Mở rộng ghi chú")
+            || !append_menu_item(menu.get(), CMD_CYCLE_THEME, "Đổi màu giấy")
             || !append_menu_item(menu.get(), CMD_OPACITY, "Độ trong suốt...")
             || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn hẳn")
             || !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
@@ -919,6 +938,7 @@ fn show_context_menu(hwnd: HWND) {
             return;
         }
     } else if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
+        || !append_menu_item(menu.get(), CMD_CYCLE_THEME, "Đổi màu giấy")
         || !append_menu_item(menu.get(), CMD_OPACITY, "Độ trong suốt...")
         || !append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng")
         || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn ghi chú")
@@ -965,6 +985,7 @@ fn show_context_menu(hwnd: HWND) {
     match cmd.0 as usize {
         CMD_EXPAND_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::ExpandFromBubble { id }),
         CMD_NEW_NOTE => emit_event(hwnd, |id| NoteUiEvent::NewNoteFrom { id }),
+        CMD_CYCLE_THEME => emit_event(hwnd, |id| NoteUiEvent::CycleTheme { id }),
         CMD_OPACITY => emit_event(hwnd, |id| NoteUiEvent::OpenOpacityPopup {
             id,
             anchor_pt: Some((pt.x, pt.y)),
@@ -1006,6 +1027,7 @@ fn paint_double_buffered(hwnd: HWND) {
             inner.show_hover_buttons,
             inner.hovered_zone,
             PaperPalette::from_theme(&inner.theme_name),
+            inner.border_style,
         )
     });
     let Some((
@@ -1017,6 +1039,7 @@ fn paint_double_buffered(hwnd: HWND) {
         show_hover_buttons,
         hovered_zone,
         palette,
+        border_style,
     )) = snapshot
     else {
         return;
@@ -1035,7 +1058,15 @@ fn paint_double_buffered(hwnd: HWND) {
 
     let paint_to = |target_dc: HDC| {
         if visibility == Visibility::Bubble {
-            paint_bubble_note(target_dc, width, height, dpi, &palette, bubble_hovered);
+            paint_bubble_note(
+                target_dc,
+                width,
+                height,
+                dpi,
+                &palette,
+                border_style,
+                bubble_hovered,
+            );
         } else {
             paint_pinned_note(
                 target_dc,
@@ -1045,6 +1076,7 @@ fn paint_double_buffered(hwnd: HWND) {
                 show_hover_buttons,
                 hovered_zone,
                 &palette,
+                border_style,
             );
         }
     };
@@ -1100,6 +1132,7 @@ fn hit_zone_to_ht(zone: HitZone) -> isize {
     match zone {
         HitZone::None => HTTRANSPARENT as isize,
         HitZone::Interior
+        | HitZone::ColorButton
         | HitZone::OpacityButton
         | HitZone::RollUpButton
         | HitZone::HideButton => HTCLIENT as isize,
@@ -1363,7 +1396,10 @@ unsafe extern "system" fn note_wnd_proc(
                 );
                 if matches!(
                     zone,
-                    HitZone::OpacityButton | HitZone::RollUpButton | HitZone::HideButton
+                    HitZone::ColorButton
+                        | HitZone::OpacityButton
+                        | HitZone::RollUpButton
+                        | HitZone::HideButton
                 ) {
                     inner.pressed_button = Some(zone);
                     Some(zone)
@@ -1431,6 +1467,9 @@ unsafe extern "system" fn note_wnd_proc(
                 }
                 if pressed == released_zone {
                     match pressed {
+                        HitZone::ColorButton => {
+                            emit_event(hwnd, |id| NoteUiEvent::CycleTheme { id });
+                        }
                         HitZone::OpacityButton => {
                             emit_event(hwnd, |id| NoteUiEvent::OpenOpacityPopup {
                                 id,

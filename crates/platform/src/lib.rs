@@ -1,5 +1,6 @@
 use std::io;
 
+pub mod appearance;
 pub mod instance;
 pub mod monitors;
 pub mod raii;

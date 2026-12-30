@@ -16,6 +16,7 @@ use rinotes_core::geometry::{
 use rinotes_core::model::{Note, NoteId, NoteRect, NotesFile, Visibility};
 use rinotes_core::settings::AppSettings;
 use rinotes_core::store::NoteCollection;
+use rinotes_platform::appearance::is_system_dark_mode;
 use rinotes_platform::monitors::{enumerate_blocking_window_rects, enumerate_monitor_work_areas};
 use rinotes_platform::startup::set_launch_on_startup;
 use rinotes_platform::storage::{DataStore, LoadOutcome};
@@ -220,7 +221,8 @@ impl AppController {
             .dir()
             .display()
             .to_string();
-        let manager = ManagerWindow::create(&settings, data_dir, manager_sink)?;
+        let manager =
+            ManagerWindow::create(&settings, is_system_dark_mode(), data_dir, manager_sink)?;
         controller.dispatcher.state.borrow_mut().manager = Some(manager);
 
         let is_first_launch = controller.dispatcher.state.borrow().collection.all().is_empty();
@@ -604,13 +606,14 @@ fn open_opacity_popup_for_note(
                     note.rect,
                     note.style.opacity,
                     note.style.theme.clone(),
+                    state.settings.note_border_style,
                     state.monitors.clone(),
                     state.opacity_popup.is_none(),
                 ))
             }
         })
     };
-    let Some((rect, opacity, theme, monitors, need_create)) = info else {
+    let Some((rect, opacity, theme, border_style, monitors, need_create)) = info else {
         return;
     };
 
@@ -631,7 +634,7 @@ fn open_opacity_popup_for_note(
     }
 
     if let Some(popup) = dispatcher.state.borrow().opacity_popup.as_ref() {
-        popup.show_for_note(id, opacity, &theme, rect, &monitors, anchor_pt);
+        popup.show_for_note(id, opacity, &theme, border_style, rect, &monitors, anchor_pt);
     }
 }
 
@@ -761,6 +764,9 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
                 }
             }
         }
+        NoteUiEvent::CycleTheme { id } => {
+            cycle_note_theme(dispatcher, id);
+        }
         NoteUiEvent::OpenOpacityPopup { id, anchor_pt } => {
             open_opacity_popup_for_note(dispatcher, id, anchor_pt);
         }
@@ -781,6 +787,39 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
         }
         NoteUiEvent::OpenManager => {
             show_manager_and_refresh(dispatcher);
+        }
+    }
+}
+
+fn cycle_note_theme(dispatcher: &Rc<Dispatcher>, id: NoteId) {
+    flush_pending_saves_inner(dispatcher, false);
+    let next_theme_id = {
+        let mut state = dispatcher.state.borrow_mut();
+        let Some(current) = state.collection.get(&id).map(|n| n.style.theme.clone()) else {
+            return;
+        };
+        let next = next_theme(&current).to_string();
+        let updated = state
+            .collection
+            .update_theme(&id, next.clone(), now_unix_secs());
+        if updated {
+            let now = monotonic_ms(&state);
+            touch_auto_hide_if_visible(&mut state, &id, now);
+            Some(next)
+        } else {
+            None
+        }
+    };
+    if let Some(theme) = next_theme_id {
+        {
+            let state = dispatcher.state.borrow();
+            if let Some(win) = state.note_windows.get(&id) {
+                win.set_theme(&theme);
+            }
+        }
+        save_notes_now(dispatcher);
+        if is_manager_visible(dispatcher) {
+            refresh_manager_list(dispatcher);
         }
     }
 }
@@ -833,34 +872,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             hide_single_note(dispatcher, id, true);
         }
         ManagerUiEvent::CycleNoteTheme(id) => {
-            flush_pending_saves_inner(dispatcher, false);
-            let next_theme_id = {
-                let mut state = dispatcher.state.borrow_mut();
-                let Some(current) = state.collection.get(&id).map(|n| n.style.theme.clone()) else {
-                    return;
-                };
-                let next = next_theme(&current).to_string();
-                let updated = state
-                    .collection
-                    .update_theme(&id, next.clone(), now_unix_secs());
-                if updated {
-                    let now = monotonic_ms(&state);
-                    touch_auto_hide_if_visible(&mut state, &id, now);
-                    Some(next)
-                } else {
-                    None
-                }
-            };
-            if let Some(theme) = next_theme_id {
-                {
-                    let state = dispatcher.state.borrow();
-                    if let Some(win) = state.note_windows.get(&id) {
-                        win.set_theme(&theme);
-                    }
-                }
-                save_notes_now(dispatcher);
-                refresh_manager_list(dispatcher);
-            }
+            cycle_note_theme(dispatcher, id);
         }
         ManagerUiEvent::ShowAll => show_all_notes(dispatcher),
         ManagerUiEvent::HideAll => hide_all_notes(dispatcher),
@@ -882,6 +894,32 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 save_notes_now(dispatcher);
             }
             refresh_manager_list(dispatcher);
+        }
+        ManagerUiEvent::ApplyOpacityToAllNotes(opacity) => {
+            flush_pending_saves_inner(dispatcher, false);
+            let changed_ids = {
+                let mut state = dispatcher.state.borrow_mut();
+                let ids = state.collection.apply_opacity_to_all(opacity, now_unix_secs());
+                for id in &ids {
+                    if let Some(win) = state.note_windows.get(id) {
+                        win.set_opacity(opacity);
+                    }
+                }
+                ids
+            };
+            if !changed_ids.is_empty() {
+                save_notes_now(dispatcher);
+                refresh_manager_list(dispatcher);
+            }
+        }
+        ManagerUiEvent::OpenDataFolder => {
+            let dir = dispatcher.state.borrow().store.dir().to_path_buf();
+            if let Err(err) = std::process::Command::new("explorer.exe").arg(&dir).spawn() {
+                show_warning_box(
+                    warning_parent(dispatcher),
+                    &format!("Không thể mở thư mục dữ liệu ({}): {err}", dir.display()),
+                );
+            }
         }
         ManagerUiEvent::SaveSettings(new_settings) => {
             flush_pending_saves_inner(dispatcher, false);
@@ -918,11 +956,16 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 }
                 validated
             } else {
-                prev_settings
+                prev_settings.clone()
             };
 
             {
                 let state = dispatcher.state.borrow();
+                if prev_settings.note_border_style != synced_settings.note_border_style {
+                    for win in state.note_windows.values() {
+                        win.set_border_style(synced_settings.note_border_style);
+                    }
+                }
                 if let Some(manager) = &state.manager {
                     manager.sync_settings(&synced_settings);
                     if save_err.is_none() && startup_err.is_none() {
@@ -1467,8 +1510,9 @@ fn create_and_show_note_with_content(
     };
 
     save_notes_now(dispatcher);
+    let border_style = dispatcher.state.borrow().settings.note_border_style;
     let sink = make_note_sink(dispatcher);
-    match NoteWindow::create(&note, sink) {
+    match NoteWindow::create(&note, border_style, sink) {
         Ok(win) => {
             win.show_and_focus(Visibility::Expanded);
             dispatcher
@@ -1492,7 +1536,7 @@ fn create_and_show_note_with_content(
 
 fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
     let dpi = system_dpi();
-    let (to_restore, clamped_any) = {
+    let (to_restore, clamped_any, border_style) = {
         let mut state = dispatcher.state.borrow_mut();
         let ids: Vec<NoteId> = state
             .collection
@@ -1525,7 +1569,7 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
                 items.push(updated.clone());
             }
         }
-        (items, changed)
+        (items, changed, state.settings.note_border_style)
     };
 
     if clamped_any {
@@ -1534,7 +1578,7 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
 
     let sink = make_note_sink(dispatcher);
     for note in to_restore {
-        match NoteWindow::create(&note, sink.clone()) {
+        match NoteWindow::create(&note, border_style, sink.clone()) {
             Ok(win) => {
                 win.show_no_activate(note.visibility);
                 dispatcher
@@ -1560,7 +1604,13 @@ fn open_or_focus_note_window(
     rect: NoteRect,
     focus: bool,
 ) {
-    let exists = dispatcher.state.borrow().note_windows.contains_key(&note.id);
+    let (exists, border_style) = {
+        let state = dispatcher.state.borrow();
+        (
+            state.note_windows.contains_key(&note.id),
+            state.settings.note_border_style,
+        )
+    };
     if exists {
         let state = dispatcher.state.borrow();
         if let Some(win) = state.note_windows.get(&note.id) {
@@ -1575,7 +1625,7 @@ fn open_or_focus_note_window(
     }
 
     let sink = make_note_sink(dispatcher);
-    match NoteWindow::create(note, sink) {
+    match NoteWindow::create(note, border_style, sink) {
         Ok(win) => {
             if focus {
                 win.show_and_focus(note.visibility);

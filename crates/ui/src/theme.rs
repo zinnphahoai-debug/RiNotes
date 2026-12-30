@@ -1,3 +1,4 @@
+use rinotes_core::settings::NoteBorderStyle;
 use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHPen};
 use windows::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -38,6 +39,8 @@ pub struct PaperPalette {
     pub fold_rgb: (u8, u8, u8),
     pub hover_rgb: (u8, u8, u8),
     pub border_rgb: (u8, u8, u8),
+    pub outline_rgb: (u8, u8, u8),
+    pub pill_bg_rgb: (u8, u8, u8),
     pub pin_head_rgb: (u8, u8, u8),
     pub pin_highlight_rgb: (u8, u8, u8),
 }
@@ -57,6 +60,30 @@ impl PaperPalette {
 
     pub const fn border_colorref(&self) -> COLORREF {
         rgb_colorref(self.border_rgb.0, self.border_rgb.1, self.border_rgb.2)
+    }
+
+    pub const fn outline_colorref(&self) -> COLORREF {
+        rgb_colorref(self.outline_rgb.0, self.outline_rgb.1, self.outline_rgb.2)
+    }
+
+    pub const fn pill_bg_colorref(&self) -> COLORREF {
+        rgb_colorref(self.pill_bg_rgb.0, self.pill_bg_rgb.1, self.pill_bg_rgb.2)
+    }
+
+    pub const fn border_colorref_for(&self, style: NoteBorderStyle) -> COLORREF {
+        match style {
+            NoteBorderStyle::SoftMac => self.outline_colorref(),
+            NoteBorderStyle::Classic => COLOR_OUTLINE,
+        }
+    }
+
+    pub const fn border_thickness_for(style: NoteBorderStyle, dpi: u32) -> i32 {
+        let base = match style {
+            NoteBorderStyle::SoftMac => 1,
+            NoteBorderStyle::Classic => 2,
+        };
+        let scaled = scale_dip(base, dpi);
+        if scaled < 1 { 1 } else { scaled }
     }
 
     pub const fn pin_head_colorref(&self) -> COLORREF {
@@ -82,6 +109,8 @@ impl PaperPalette {
                 fold_rgb: (0xAE, 0xCB, 0xFA),
                 hover_rgb: (0xBD, 0xD7, 0xFA),
                 border_rgb: (0xB3, 0xCE, 0xF7),
+                outline_rgb: (0x7D, 0xA8, 0xE6),
+                pill_bg_rgb: (0xE5, 0xEF, 0xFE),
                 pin_head_rgb: (0x5C, 0x9C, 0xE6),
                 pin_highlight_rgb: (0x99, 0xC2, 0xF5),
             },
@@ -90,6 +119,8 @@ impl PaperPalette {
                 fold_rgb: (0x9E, 0xE3, 0xCE),
                 hover_rgb: (0xB5, 0xEC, 0xD9),
                 border_rgb: (0xA6, 0xE3, 0xCF),
+                outline_rgb: (0x6B, 0xC7, 0xAA),
+                pill_bg_rgb: (0xE0, 0xFA, 0xF2),
                 pin_head_rgb: (0x3B, 0xB2, 0x8A),
                 pin_highlight_rgb: (0x7A, 0xDB, 0xB9),
             },
@@ -98,6 +129,8 @@ impl PaperPalette {
                 fold_rgb: (0xF4, 0xB8, 0xCB),
                 hover_rgb: (0xF8, 0xD0, 0xDD),
                 border_rgb: (0xF2, 0xC0, 0xD0),
+                outline_rgb: (0xDC, 0x98, 0xB0),
+                pill_bg_rgb: (0xFE, 0xF0, 0xF5),
                 pin_head_rgb: (0xEC, 0x70, 0x9B),
                 pin_highlight_rgb: (0xF7, 0xA6, 0xC1),
             },
@@ -106,6 +139,8 @@ impl PaperPalette {
                 fold_rgb: (0xE5, 0xE7, 0xEB),
                 hover_rgb: (0xF1, 0xF3, 0xF4),
                 border_rgb: (0xDF, 0xE1, 0xE5),
+                outline_rgb: (0xC5, 0xCA, 0xD2),
+                pill_bg_rgb: (0xF4, 0xF5, 0xF7),
                 pin_head_rgb: (0xF2, 0xB8, 0x4B),
                 pin_highlight_rgb: (0xFF, 0xE0, 0x8A),
             },
@@ -114,6 +149,8 @@ impl PaperPalette {
                 fold_rgb: (0xE8, 0xD8, 0x9A),
                 hover_rgb: (0xF5, 0xE8, 0xB8),
                 border_rgb: (0xE5, 0xD8, 0x9B),
+                outline_rgb: (0xD4, 0xBC, 0x6B),
+                pill_bg_rgb: (0xFF, 0xFA, 0xE2),
                 pin_head_rgb: (0xF2, 0xB8, 0x4B),
                 pin_highlight_rgb: (0xFF, 0xE0, 0x8A),
             },
@@ -202,6 +239,7 @@ pub enum HitZone {
     None,
     Interior,
     Drag,
+    ColorButton,
     OpacityButton,
     RollUpButton,
     HideButton,
@@ -227,6 +265,8 @@ pub struct NoteLayoutMetrics {
     pub pin_rect: RectI,
     pub card_rect: RectI,
     pub drag_strip_rect: RectI,
+    pub hover_pill_rect: RectI,
+    pub color_btn_rect: RectI,
     pub opacity_btn_rect: RectI,
     pub roll_up_btn_rect: RectI,
     pub hide_btn_rect: RectI,
@@ -234,7 +274,7 @@ pub struct NoteLayoutMetrics {
     pub fold_size: i32,
 }
 
-/// Computes DPI-scaled card, push-pin, hover action, drag strip, fold, and editor regions.
+/// Computes DPI-scaled card, push-pin, hover action pill, drag strip, fold, and editor regions.
 pub fn compute_note_layout(
     client_width: i32,
     client_height: i32,
@@ -247,7 +287,7 @@ pub fn compute_note_layout(
 
     let border_thickness = scale_dip(2, safe_dpi).max(1);
     let resize_grip = scale_dip(6, safe_dpi).max(2);
-    let corner_radius = scale_dip(10, safe_dpi);
+    let corner_radius = scale_dip(12, safe_dpi);
 
     let card_top = scale_dip(10, safe_dpi);
     let card_inset_x = scale_dip(2, safe_dpi);
@@ -271,13 +311,13 @@ pub fn compute_note_layout(
         bottom: pin_h.min(height),
     };
 
-    let btn_size = scale_dip(20, safe_dpi);
+    let btn_size = scale_dip(18, safe_dpi);
     let btn_gap = scale_dip(2, safe_dpi);
-    let btn_margin_right = border_thickness + scale_dip(6, safe_dpi);
+    let btn_margin_right = border_thickness + scale_dip(5, safe_dpi);
     let btn_top = if rolled_up {
         card_rect.top + (card_rect.height() - btn_size).max(0) / 2
     } else {
-        card_rect.top + border_thickness + scale_dip(4, safe_dpi)
+        card_rect.top + border_thickness + scale_dip(5, safe_dpi)
     };
     let btn_bottom = (btn_top + btn_size).min(card_rect.bottom);
 
@@ -303,6 +343,23 @@ pub fn compute_note_layout(
         top: hide_btn_rect.top,
         right: opacity_right,
         bottom: hide_btn_rect.bottom,
+    };
+
+    let color_right = (opacity_btn_rect.left - btn_gap).max(card_rect.left);
+    let color_btn_rect = RectI {
+        left: (color_right - btn_size).max(card_rect.left),
+        top: hide_btn_rect.top,
+        right: color_right,
+        bottom: hide_btn_rect.bottom,
+    };
+
+    let pill_pad_x = scale_dip(3, safe_dpi);
+    let pill_pad_y = scale_dip(2, safe_dpi);
+    let hover_pill_rect = RectI {
+        left: (color_btn_rect.left - pill_pad_x).max(card_rect.left),
+        top: (color_btn_rect.top - pill_pad_y).max(card_rect.top),
+        right: (hide_btn_rect.right + pill_pad_x).min(card_rect.right),
+        bottom: (hide_btn_rect.bottom + pill_pad_y).min(card_rect.bottom),
     };
 
     let drag_bottom = if rolled_up {
@@ -356,6 +413,8 @@ pub fn compute_note_layout(
         pin_rect,
         card_rect,
         drag_strip_rect,
+        hover_pill_rect,
+        color_btn_rect,
         opacity_btn_rect,
         roll_up_btn_rect,
         hide_btn_rect,
@@ -374,6 +433,9 @@ pub fn hit_test_note(layout: &NoteLayoutMetrics, x: i32, y: i32, rolled_up: bool
     }
     if layout.opacity_btn_rect.contains(x, y) {
         return HitZone::OpacityButton;
+    }
+    if layout.color_btn_rect.contains(x, y) {
+        return HitZone::ColorButton;
     }
     if layout.pin_rect.contains(x, y) {
         return HitZone::Drag;
@@ -415,11 +477,15 @@ pub fn hit_test_note(layout: &NoteLayoutMetrics, x: i32, y: i32, rolled_up: bool
     HitZone::Interior
 }
 
-/// Returns true when hovering `(x, y)` should reveal the top-right hover action buttons.
+/// Returns true when hovering `(x, y)` should reveal the top-right hover action pill toolbar.
 pub fn is_hover_reveal_zone(zone: HitZone) -> bool {
     matches!(
         zone,
-        HitZone::Drag | HitZone::OpacityButton | HitZone::RollUpButton | HitZone::HideButton
+        HitZone::Drag
+            | HitZone::ColorButton
+            | HitZone::OpacityButton
+            | HitZone::RollUpButton
+            | HitZone::HideButton
     )
 }
 
@@ -482,7 +548,8 @@ impl Drop for SelectedGdiObject {
 }
 
 /// Paints the pastel pinned sticky note card, optional folded corner, push-pin, compact title,
-/// and hover-only action buttons using non-alpha GDI primitives for halo-free color keying.
+/// and hover-only action pill toolbar using non-alpha GDI primitives for halo-free color keying.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_pinned_note(
     hdc: HDC,
     layout: &NoteLayoutMetrics,
@@ -491,10 +558,14 @@ pub fn paint_pinned_note(
     show_hover_buttons: bool,
     hovered_zone: HitZone,
     palette: &PaperPalette,
+    border_style: NoteBorderStyle,
 ) {
     if layout.client_width <= 0 || layout.client_height <= 0 {
         return;
     }
+
+    let border_color = palette.border_colorref_for(border_style);
+    let border_w = PaperPalette::border_thickness_for(border_style, layout.dpi);
 
     // SAFETY: `CreateSolidBrush` takes a plain `COLORREF` value; ownership transfers to RAII.
     let colorkey_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLORKEY_TRANSPARENT) });
@@ -513,8 +584,7 @@ pub fn paint_pinned_note(
     // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
     let paper_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.paper_colorref()) });
     // SAFETY: See above.
-    let outline_pen =
-        OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, layout.border_thickness, COLOR_OUTLINE) });
+    let outline_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, border_w, border_color) });
     // SAFETY: `GetStockObject(NULL_PEN)` returns a permanent stock object (must not be deleted).
     let null_pen = unsafe { GetStockObject(NULL_PEN) };
 
@@ -539,7 +609,15 @@ pub fn paint_pinned_note(
 
     // Folded bottom-right paper corner (expanded state only).
     if !rolled_up && layout.fold_size > 0 {
-        paint_folded_corner(hdc, layout, &colorkey_brush, null_pen, palette);
+        paint_folded_corner(
+            hdc,
+            layout,
+            &colorkey_brush,
+            null_pen,
+            palette,
+            border_color,
+            border_w,
+        );
     }
 
     // Rolled-up compact single-line title.
@@ -547,23 +625,25 @@ pub fn paint_pinned_note(
         paint_rolled_up_title(hdc, layout, title);
     }
 
-    // Hover-only top-right minimal actions.
+    // Hover-only top-right capsule pill toolbar.
     if show_hover_buttons {
-        paint_hover_buttons(hdc, layout, hovered_zone, null_pen, palette);
+        paint_hover_buttons(hdc, layout, hovered_zone, null_pen, palette, border_color);
     }
 
     // Protruding push-pin drawn last so it overlaps the top card border cleanly.
-    paint_push_pin(hdc, layout, null_pen, palette);
+    paint_push_pin(hdc, layout, null_pen, palette, border_color, border_w);
 }
 
-/// Paints a floating circular pastel chat-bubble note displaying the Concept 04 RiNotes logo
+/// Paints a floating circular pastel chat-bubble note displaying the Logo B RiNotes icon
 /// pre-blended onto the bubble fill for halo-free color keying.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_bubble_note(
     hdc: HDC,
     width: i32,
     height: i32,
     dpi: u32,
     palette: &PaperPalette,
+    border_style: NoteBorderStyle,
     hovered: bool,
 ) {
     if width <= 0 || height <= 0 {
@@ -571,7 +651,12 @@ pub fn paint_bubble_note(
     }
 
     let safe_dpi = if dpi == 0 { 96 } else { dpi };
-    let border_thickness = scale_dip(2, safe_dpi).max(1);
+    let border_w = PaperPalette::border_thickness_for(border_style, safe_dpi);
+    let border_color = if hovered && border_style == NoteBorderStyle::SoftMac {
+        palette.pin_head_colorref()
+    } else {
+        palette.border_colorref_for(border_style)
+    };
     let inset = 2.min(width / 4).min(height / 4);
 
     // SAFETY: `CreateSolidBrush` takes a plain `COLORREF` value; ownership transfers to RAII.
@@ -596,7 +681,13 @@ pub fn paint_bubble_note(
     // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
     let bubble_brush = OwnedHBrush(unsafe { CreateSolidBrush(bg_color) });
     // SAFETY: See above.
-    let outline_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, border_thickness, COLOR_OUTLINE) });
+    let outline_pen = OwnedHPen(unsafe {
+        CreatePen(
+            PS_INSIDEFRAME,
+            if hovered { border_w + 1 } else { border_w },
+            border_color,
+        )
+    });
     let bubble_rc = RECT {
         left: inset,
         top: inset,
@@ -619,7 +710,7 @@ pub fn paint_bubble_note(
     }
 
     let pixels = blend_logo_on_rgb(bg_rgb);
-    let logo_size = scale_dip(26, safe_dpi).clamp(1, width.min(height));
+    let logo_size = scale_dip(28, safe_dpi).clamp(1, width.min(height));
     let dest_x = (width - logo_size) / 2;
     let dest_y = (height - logo_size) / 2;
     let bmi = BITMAPINFO {
@@ -656,7 +747,10 @@ pub fn paint_bubble_note(
             SRCCOPY,
         );
         if prev_mode != 0 {
-            let _ = SetStretchBltMode(hdc, windows::Win32::Graphics::Gdi::STRETCH_BLT_MODE(prev_mode));
+            let _ = SetStretchBltMode(
+                hdc,
+                windows::Win32::Graphics::Gdi::STRETCH_BLT_MODE(prev_mode),
+            );
         }
     }
 }
@@ -667,11 +761,16 @@ fn paint_folded_corner(
     colorkey_brush: &OwnedHBrush,
     null_pen: HGDIOBJ,
     palette: &PaperPalette,
+    border_color: COLORREF,
+    border_w: i32,
 ) {
-    let half = layout.border_thickness / 2;
+    let half = border_w / 2;
     let r = layout.card_rect.right - half;
     let b = layout.card_rect.bottom - half;
-    let f = layout.fold_size.min(layout.card_rect.width() / 3).min(layout.card_rect.height() / 3);
+    let f = layout
+        .fold_size
+        .min(layout.card_rect.width() / 3)
+        .min(layout.card_rect.height() / 3);
     if f <= 2 {
         return;
     }
@@ -679,8 +778,6 @@ fn paint_folded_corner(
     let x0 = r - f;
     let y0 = b - f;
 
-    // Cut out the triangular corner behind the fold with the transparent color key (+1 on outer
-    // edges so Win32's exclusive right/bottom polygon fill clears the entire border corner).
     let cutout = [
         POINT {
             x: x0,
@@ -707,8 +804,7 @@ fn paint_folded_corner(
     // SAFETY: Creating solid brush/pen for the folded triangle; owned by RAII guards.
     let fold_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.fold_colorref()) });
     // SAFETY: See above.
-    let fold_pen =
-        OwnedHPen(unsafe { CreatePen(PS_SOLID, layout.border_thickness, COLOR_OUTLINE) });
+    let fold_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, border_w, border_color) });
     let flap = [
         POINT { x: x0, y: b },
         POINT { x: x0, y: y0 },
@@ -729,7 +825,7 @@ fn paint_rolled_up_title(hdc: HDC, layout: &NoteLayoutMetrics, title: &str) {
     let _font_guard = SelectedGdiObject::select(hdc, font.0.into());
 
     let text_left = layout.card_rect.left + layout.border_thickness + scale_dip(10, layout.dpi);
-    let text_right = (layout.opacity_btn_rect.left - scale_dip(4, layout.dpi)).max(text_left);
+    let text_right = (layout.color_btn_rect.left - scale_dip(6, layout.dpi)).max(text_left);
     let text_top = (layout.pin_rect.bottom - scale_dip(2, layout.dpi)).max(layout.card_rect.top);
     let text_bottom = (layout.card_rect.bottom - layout.border_thickness).max(text_top);
     let mut text_rc = RectI {
@@ -745,8 +841,7 @@ fn paint_rolled_up_title(hdc: HDC, layout: &NoteLayoutMetrics, title: &str) {
         return;
     }
 
-    // SAFETY: `hdc` is valid with `font` selected; `wide` and `text_rc` are valid mutable stack
-    // buffers alive for the duration of `DrawTextW`.
+    // SAFETY: `hdc` is valid with `font` selected; `wide` and `text_rc` are valid mutable buffers.
     unsafe {
         let _ = SetBkMode(hdc, TRANSPARENT);
         let _ = SetTextColor(hdc, COLOR_TEXT);
@@ -765,19 +860,39 @@ fn paint_hover_buttons(
     hovered_zone: HitZone,
     null_pen: HGDIOBJ,
     palette: &PaperPalette,
+    border_color: COLORREF,
 ) {
-    // SAFETY: Creating hover background brush, dot brush, and crisp glyph pen wrapped in RAII.
+    let stroke = scale_dip(1, layout.dpi).max(1);
+    // SAFETY: Creating capsule backdrop brush, hover brush, dot brush, and glyph pen wrapped in RAII.
+    let pill_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.pill_bg_colorref()) });
+    // SAFETY: See above.
+    let pill_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, stroke, border_color) });
+    // SAFETY: See above.
     let hover_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.hover_colorref()) });
     // SAFETY: See above.
     let dot_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_OUTLINE) });
-    let stroke = scale_dip(1, layout.dpi).max(1);
+    // SAFETY: See above.
+    let swatch_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_head_colorref()) });
     // SAFETY: See above.
     let glyph_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stroke, COLOR_OUTLINE) });
     // SAFETY: `GetStockObject(NULL_BRUSH)` returns a permanent stock object (must not be deleted).
     let null_brush = unsafe { GetStockObject(NULL_BRUSH) };
-    let pill_radius = scale_dip(4, layout.dpi);
+
+    let pill = layout.hover_pill_rect;
+    if pill.width() > 8 && pill.height() > 8 {
+        let r = pill.height();
+        let _bg = SelectedGdiObject::select(hdc, pill_brush.0.into());
+        let _pg = SelectedGdiObject::select(hdc, pill_pen.0.into());
+        // SAFETY: `hdc` is valid with `pill_brush` and `pill_pen` selected.
+        unsafe {
+            let _ = RoundRect(hdc, pill.left, pill.top, pill.right, pill.bottom, r, r);
+        }
+    }
+
+    let item_radius = scale_dip(6, layout.dpi);
 
     for (rect, zone) in [
+        (layout.color_btn_rect, HitZone::ColorButton),
         (layout.opacity_btn_rect, HitZone::OpacityButton),
         (layout.roll_up_btn_rect, HitZone::RollUpButton),
         (layout.hide_btn_rect, HitZone::HideButton),
@@ -796,8 +911,8 @@ fn paint_hover_buttons(
                     rect.top,
                     rect.right,
                     rect.bottom,
-                    pill_radius,
-                    pill_radius,
+                    item_radius,
+                    item_radius,
                 );
             }
         }
@@ -806,10 +921,17 @@ fn paint_hover_buttons(
         let cy = (rect.top + rect.bottom) / 2;
         let half = (rect.width().min(rect.height()) / 5).max(2);
 
-        if zone == HitZone::OpacityButton {
-            // Minimal vertical volume-bar glyph representing "Độ trong suốt".
+        if zone == HitZone::ColorButton {
+            let r = (rect.width().min(rect.height()) / 3).max(3);
+            let _brush_guard = SelectedGdiObject::select(hdc, swatch_brush.0.into());
+            let _pen_guard = SelectedGdiObject::select(hdc, glyph_pen.0.into());
+            // SAFETY: `hdc` is valid with `swatch_brush` and `glyph_pen` selected.
+            unsafe {
+                let _ = Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+            }
+        } else if zone == HitZone::OpacityButton {
             let bar_w = scale_dip(6, layout.dpi).max(4);
-            let bar_h = scale_dip(12, layout.dpi).max(8);
+            let bar_h = scale_dip(11, layout.dpi).max(7);
             let left = cx - bar_w / 2;
             let top = cy - bar_h / 2;
             let right = left + bar_w;
@@ -847,7 +969,6 @@ fn paint_hover_buttons(
                 }
             }
         } else if zone == HitZone::RollUpButton {
-            // Minimal circle-bubble glyph representing "Thu thành bong bóng".
             let r = half.max(3);
             {
                 let _brush_guard = SelectedGdiObject::select(hdc, null_brush);
@@ -868,7 +989,6 @@ fn paint_hover_buttons(
             }
         } else {
             let _pen_guard = SelectedGdiObject::select(hdc, glyph_pen.0.into());
-            // Minimal crisp `×` glyph.
             draw_line(hdc, cx - half, cy - half, cx + half + 1, cy + half + 1);
             draw_line(hdc, cx + half, cy - half, cx - half - 1, cy + half + 1);
         }
@@ -880,6 +1000,8 @@ fn paint_push_pin(
     layout: &NoteLayoutMetrics,
     null_pen: HGDIOBJ,
     palette: &PaperPalette,
+    border_color: COLORREF,
+    border_w: i32,
 ) {
     let cx = (layout.pin_rect.left + layout.pin_rect.right) / 2;
     let head_r = scale_dip(6, layout.dpi).max(4);
@@ -889,19 +1011,17 @@ fn paint_push_pin(
 
     let stem_width = scale_dip(2, layout.dpi).max(1);
     // SAFETY: Creating push-pin brushes and pens wrapped immediately in RAII types.
-    let outline_pen =
-        OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, layout.border_thickness, COLOR_OUTLINE) });
+    let outline_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, border_w, border_color) });
     // SAFETY: See above.
-    let stem_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stem_width, COLOR_OUTLINE) });
+    let stem_pen = OwnedHPen(unsafe { CreatePen(PS_SOLID, stem_width, border_color) });
     // SAFETY: See above.
     let pin_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_head_colorref()) });
     // SAFETY: See above.
     let highlight_brush =
         OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_highlight_colorref()) });
     // SAFETY: See above.
-    let pinhole_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_OUTLINE) });
+    let pinhole_brush = OwnedHBrush(unsafe { CreateSolidBrush(border_color) });
 
-    // Dark pin stem and pinhole dot touching the top paper edge.
     {
         let _pen_guard = SelectedGdiObject::select(hdc, stem_pen.0.into());
         draw_line(hdc, cx, (head_bottom - 1).max(head_top), cx, stem_bottom);
@@ -922,7 +1042,6 @@ fn paint_push_pin(
         }
     }
 
-    // Round coral-gold/amber pastel pin head.
     {
         let _brush_guard = SelectedGdiObject::select(hdc, pin_brush.0.into());
         let _pen_guard = SelectedGdiObject::select(hdc, outline_pen.0.into());
@@ -932,7 +1051,6 @@ fn paint_push_pin(
         }
     }
 
-    // Upper-left crisp highlight spot (non-alpha).
     {
         let hl_r = (head_r / 3).max(2);
         let hl_cx = cx - head_r / 3;
@@ -1077,7 +1195,7 @@ mod tests {
             HitZone::Drag
         );
 
-        // Hover action buttons.
+        // Hover action pill buttons (4 buttons).
         assert_eq!(
             hit_test_note(
                 &layout,
@@ -1105,8 +1223,26 @@ mod tests {
             ),
             HitZone::OpacityButton
         );
+        assert_eq!(
+            hit_test_note(
+                &layout,
+                layout.color_btn_rect.left + 1,
+                layout.color_btn_rect.top + 1,
+                false
+            ),
+            HitZone::ColorButton
+        );
         assert!(is_hover_reveal_zone(HitZone::OpacityButton));
-        assert!(layout.opacity_btn_rect.left >= layout.pin_rect.right);
+        assert!(is_hover_reveal_zone(HitZone::ColorButton));
+        assert!(layout.color_btn_rect.left >= layout.pin_rect.right);
+        assert!(layout.hover_pill_rect.left <= layout.color_btn_rect.left);
+        assert!(layout.hover_pill_rect.right >= layout.hide_btn_rect.right);
+
+        // Ensure 4 buttons do not overlap push-pin even at MIN_NOTE_WIDTH=200 at 96 & 144 DPI.
+        let min96 = compute_note_layout(200, 150, 96, false);
+        assert!(min96.color_btn_rect.left >= min96.pin_rect.right);
+        let min144 = compute_note_layout(300, 225, 144, false);
+        assert!(min144.color_btn_rect.left >= min144.pin_rect.right);
 
         // Transparent corners beside pin -> None.
         assert_eq!(hit_test_note(&layout, 0, 0, false), HitZone::None);
@@ -1210,6 +1346,22 @@ mod tests {
         );
 
         assert_eq!(PaperPalette::from_theme("unknown_theme"), yellow);
+        assert_eq!(
+            yellow.border_colorref_for(NoteBorderStyle::SoftMac),
+            yellow.outline_colorref()
+        );
+        assert_eq!(
+            yellow.border_colorref_for(NoteBorderStyle::Classic),
+            COLOR_OUTLINE
+        );
+        assert_eq!(
+            PaperPalette::border_thickness_for(NoteBorderStyle::SoftMac, 96),
+            1
+        );
+        assert_eq!(
+            PaperPalette::border_thickness_for(NoteBorderStyle::Classic, 96),
+            2
+        );
     }
 
     #[test]

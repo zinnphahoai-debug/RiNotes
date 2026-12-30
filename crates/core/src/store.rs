@@ -105,6 +105,21 @@ impl NoteCollection {
         true
     }
 
+    /// Applies `opacity` (clamped to `MIN_OPACITY..=255`) to every note whose opacity differs,
+    /// returning the IDs of all updated notes.
+    pub fn apply_opacity_to_all(&mut self, opacity: u8, now: i64) -> Vec<String> {
+        let clamped = opacity.clamp(crate::settings::MIN_OPACITY, u8::MAX);
+        let mut updated_ids = Vec::new();
+        for note in &mut self.notes {
+            if note.style.opacity != clamped {
+                note.style.opacity = clamped;
+                note.updated_at = now;
+                updated_ids.push(note.id.clone());
+            }
+        }
+        updated_ids
+    }
+
     /// Updates note geometry. While a note is `Bubble`, only `x` and `y` are updated so the
     /// saved expanded `width` and `height` are preserved. While `RolledUp`, only `x`, `y`, and
     /// `width` are updated so the saved expanded `height` is preserved.
@@ -536,5 +551,32 @@ mod tests {
         );
         assert_eq!(store.get("n1").unwrap().updated_at, 250);
         assert!(!store.update_opacity("n1", 5, 300));
+    }
+
+    #[test]
+    fn apply_opacity_to_all_updates_only_changed_notes_and_clamps() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+        store.create_note("a".into(), sample_rect(0, 0, 280, 260), 100, &settings);
+        store.create_note("b".into(), sample_rect(0, 0, 280, 260), 100, &settings);
+        store.update_opacity("b", 180, 120);
+
+        let changed = store.apply_opacity_to_all(180, 200);
+        assert_eq!(changed, vec!["a".to_string()]);
+        assert_eq!(store.get("a").unwrap().style.opacity, 180);
+        assert_eq!(store.get("a").unwrap().updated_at, 200);
+        assert_eq!(store.get("b").unwrap().updated_at, 120);
+
+        let clamped = store.apply_opacity_to_all(10, 300);
+        assert_eq!(clamped, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(
+            store.get("a").unwrap().style.opacity,
+            crate::settings::MIN_OPACITY
+        );
+        assert_eq!(
+            store.get("b").unwrap().style.opacity,
+            crate::settings::MIN_OPACITY
+        );
+        assert!(store.apply_opacity_to_all(5, 400).is_empty());
     }
 }

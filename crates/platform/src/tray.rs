@@ -272,72 +272,80 @@ fn create_sticky_note_icon() -> windows::core::Result<OwnedHIcon> {
 
 fn paint_sticky_note_pixels(pixels: &mut [u32], size: usize) {
     let transparent = bgra(0, 0, 0, 0);
-    let body = bgra(0xFF, 0xF6, 0xCC, 0xFF); // pastel yellow #FFF6CC
-    let border = bgra(0x3A, 0x3A, 0x3A, 0xFF); // dark charcoal #3A3A3A
-    let line = bgra(0xDD, 0xCE, 0x92, 0xFF); // subtle warm rule line
-    let pin_fill = bgra(0xE0, 0x62, 0x4A, 0xFF); // coral-gold pin dot
-    let pin_highlight = bgra(0xFF, 0xB8, 0x9E, 0xFF);
+    let pearl = bgra(0xF7, 0xF8, 0xFA, 0xFF); // pearl white squircle
+    let gold_header = bgra(0xEE, 0xC0, 0x63, 0xFF); // warm gold Apple-Notes bar
+    let border = bgra(0xC7, 0xCC, 0xD4, 0xFF); // soft macOS rim
+    let inner_note = bgra(0xFF, 0xF3, 0xB8, 0xFF); // pastel yellow inner note
+    let mark = bgra(0xD9, 0xA0, 0x36, 0xFF); // amber R accent mark
+    let pin_fill = bgra(0xD8, 0xDC, 0xE3, 0xFF); // subtle glass pin dot
 
     pixels.fill(transparent);
 
     let left = 3isize;
     let right = size as isize - 4;
-    let top = 5isize;
-    let bottom = size as isize - 3;
+    let top = 3isize;
+    let bottom = size as isize - 4;
 
     for y in top..=bottom {
         for x in left..=right {
-            let corner_tl = x == left && y == top;
-            let corner_tr = x == right && y == top;
-            let corner_bl = x == left && y == bottom;
-            let corner_br = x == right && y == bottom;
-            if corner_tl || corner_tr || corner_bl || corner_br {
+            let corner_cut = (x == left && y == top)
+                || (x == right && y == top)
+                || (x == left && y == bottom)
+                || (x == right && y == bottom)
+                || (x == left + 1 && y == top)
+                || (x == right - 1 && y == top)
+                || (x == left && y == top + 1)
+                || (x == right && y == top + 1)
+                || (x == left + 1 && y == bottom)
+                || (x == right - 1 && y == bottom)
+                || (x == left && y == bottom - 1)
+                || (x == right && y == bottom - 1);
+            if corner_cut {
                 continue;
             }
 
-            let is_border = x == left
-                || x == right
-                || y == top
-                || y == bottom
-                || (x == left + 1 && y == top + 1)
-                || (x == right - 1 && y == top + 1)
-                || (x == left + 1 && y == bottom - 1)
-                || (x == right - 1 && y == bottom - 1);
-
+            let is_border = x == left || x == right || y == top || y == bottom;
             let idx = y as usize * size + x as usize;
-            pixels[idx] = if is_border { border } else { body };
-        }
-    }
-
-    // Subtle horizontal note lines for clarity at 16x16 tray scale.
-    for &line_y in &[14usize, 19usize, 24usize] {
-        for x in 8..(size - 8) {
-            pixels[line_y * size + x] = line;
-        }
-    }
-
-    // Push-pin dot centered near top edge.
-    let cx = (size as isize) / 2;
-    let cy = 5isize;
-    for dy in -3..=3isize {
-        for dx in -3..=3isize {
-            let dist2 = dx * dx + dy * dy;
-            if dist2 > 10 {
-                continue;
-            }
-            let px = cx + dx;
-            let py = cy + dy;
-            if px < 0 || py < 0 || px >= size as isize || py >= size as isize {
-                continue;
-            }
-            let idx = py as usize * size + px as usize;
-            pixels[idx] = if dist2 >= 7 {
+            pixels[idx] = if is_border {
                 border
-            } else if dx == -1 && dy == -1 {
-                pin_highlight
+            } else if y <= top + 6 {
+                gold_header
             } else {
-                pin_fill
+                pearl
             };
+        }
+    }
+
+    // Inner pastel sticky note square.
+    for y in 12..25usize {
+        for x in 8..24usize {
+            pixels[y * size + x] = inner_note;
+        }
+    }
+    // Minimal amber 'R' emblem inside the note.
+    for y in 15..23usize {
+        pixels[y * size + 12] = mark;
+        pixels[y * size + 13] = mark;
+    }
+    for x in 12..19usize {
+        pixels[15 * size + x] = mark;
+        pixels[18 * size + x] = mark;
+    }
+    pixels[16 * size + 19] = mark;
+    pixels[17 * size + 19] = mark;
+    for i in 0..4usize {
+        pixels[(19 + i) * size + (16 + i)] = mark;
+    }
+
+    // Minimal glass push-pin highlight centered on top of the inner note.
+    let cx = (size as isize) / 2;
+    for dy in -1..=1isize {
+        for dx in -1..=1isize {
+            let py = 11 + dy;
+            let px = cx + dx;
+            if py >= 0 && px >= 0 {
+                pixels[py as usize * size + px as usize] = pin_fill;
+            }
         }
     }
 }

@@ -1,44 +1,61 @@
 use rinotes_core::model::{Note, NoteId, Visibility};
-use rinotes_core::settings::AUTO_HIDE_PRESETS;
+use rinotes_core::settings::{
+    AUTO_HIDE_PRESETS, AppearanceMode, NOTE_SIZE_PRESETS, NoteBorderStyle,
+};
 use rinotes_core::store::derive_title;
 
 use crate::theme::THEME_IDS;
 
-pub const HEADER_HEIGHT_DIP: f32 = 52.0;
-pub const SEARCH_ROW_HEIGHT_DIP: f32 = 44.0;
-pub const FILTER_HEIGHT_DIP: f32 = 34.0;
-pub const OUTER_PAD_DIP: f32 = 14.0;
-pub const CARD_GAP_DIP: f32 = 10.0;
-pub const CARD_MIN_HEIGHT_DIP: f32 = 88.0;
-pub const CARD_MAX_HEIGHT_DIP: f32 = 172.0;
-pub const CARD_RADIUS_DIP: f32 = 6.0;
-pub const CARD_ACCENT_BAR_DIP: f32 = 5.0;
+pub const DEFAULT_MANAGER_WIDTH_DIP: i32 = 920;
+pub const DEFAULT_MANAGER_HEIGHT_DIP: i32 = 640;
+pub const MIN_MANAGER_WIDTH_DIP: i32 = 420;
+pub const MIN_MANAGER_HEIGHT_DIP: i32 = 560;
+
+pub const SIDEBAR_AUTO_OPEN_WIDTH_DIP: f32 = 660.0;
+pub const SIDEBAR_FORCE_HIDE_WIDTH_DIP: f32 = 540.0;
+pub const SIDEBAR_WIDTH_DIP: f32 = 216.0;
+pub const SIDEBAR_MARGIN_DIP: f32 = 10.0;
+pub const SIDEBAR_RADIUS_DIP: f32 = 14.0;
+
+pub const TOOLBAR_HEIGHT_DIP: f32 = 52.0;
+pub const OUTER_PAD_DIP: f32 = 18.0;
+pub const COMPACT_PAD_DIP: f32 = 14.0;
+pub const CARD_GAP_DIP: f32 = 14.0;
+pub const CARD_MIN_HEIGHT_DIP: f32 = 96.0;
+pub const CARD_MAX_HEIGHT_DIP: f32 = 180.0;
+pub const CARD_RADIUS_DIP: f32 = 12.0;
+pub const CARD_ACCENT_BAR_DIP: f32 = 4.0;
+pub const CARD_FOOTER_HEIGHT_DIP: f32 = 30.0;
+
 pub const SCROLLBAR_WIDTH_DIP: f32 = 6.0;
 pub const SCROLLBAR_RESERVE_DIP: f32 = 10.0;
 pub const SCROLLBAR_MIN_THUMB_DIP: f32 = 32.0;
-pub const SETTINGS_MAX_WIDTH_DIP: f32 = 520.0;
-pub const SETTINGS_CARD_GAP_DIP: f32 = 12.0;
+
+pub const CONTENT_MAX_WIDTH_DIP: f32 = 1080.0;
+pub const STUDIO_MAX_WIDTH_DIP: f32 = 920.0;
+pub const STUDIO_LEFT_MAX_WIDTH_DIP: f32 = 520.0;
+pub const STUDIO_SPLIT_BREAKPOINT_DIP: f32 = 610.0;
+pub const STUDIO_GROUP_RADIUS_DIP: f32 = 12.0;
+
 pub const TITLE_MAX_CHARS: usize = 48;
 pub const PREVIEW_MAX_CHARS: usize = 180;
 pub const PREVIEW_MAX_LINES: usize = 4;
 
-const HEADER_BTN_SIZE: f32 = 34.0;
 const LOGO_SIZE_DIP: f32 = 24.0;
-const SEARCH_BOX_HEIGHT: f32 = 34.0;
-const FILTER_CHIP_HEIGHT: f32 = 24.0;
-const TOGGLE_ALL_BTN_W: f32 = 28.0;
-const EYE_BTN_SIZE: f32 = 26.0;
-const CARD_ACTION_BTN_SIZE: f32 = 26.0;
-const CARD_ACTION_BTN_GAP: f32 = 4.0;
-pub const CARD_FOOTER_HEIGHT_DIP: f32 = 30.0;
-const MORE_BTN_W: f32 = 28.0;
+const SEARCH_BOX_HEIGHT: f32 = 32.0;
+const SIDEBAR_ROW_HEIGHT: f32 = 30.0;
+const SIDEBAR_ROW_GAP: f32 = 2.0;
+const TOOLBAR_BTN_SIZE: f32 = 32.0;
+const CARD_ACTION_BTN_SIZE: f32 = 24.0;
+const CARD_ACTION_BTN_GAP: f32 = 3.0;
+const MORE_BTN_W: f32 = 26.0;
 const MORE_BTN_H: f32 = 20.0;
-const TOGGLE_W: f32 = 44.0;
-const TOGGLE_H: f32 = 24.0;
-const STEPPER_BTN_SIZE: f32 = 30.0;
-const STEPPER_VAL_W: f32 = 60.0;
-const PRESET_BTN_H: f32 = 28.0;
-const SWATCH_SIZE: f32 = 30.0;
+const TOGGLE_W: f32 = 38.0;
+const TOGGLE_H: f32 = 22.0;
+const STEPPER_BTN_SIZE: f32 = 28.0;
+const STEPPER_VAL_W: f32 = 54.0;
+const SWATCH_SIZE: f32 = 28.0;
+const SUBBAR_HEIGHT_DIP: f32 = 34.0;
 
 /// Logical DIP rectangle with half-open `[left, right) x [top, bottom)` containment semantics.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,6 +113,33 @@ pub enum ManagerTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StudioSection {
+    Appearance,
+    Behavior,
+    DataAbout,
+}
+
+impl StudioSection {
+    pub const ALL: [Self; 3] = [Self::Appearance, Self::Behavior, Self::DataAbout];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Giao diện & Phong cách",
+            Self::Behavior => "Hành vi & Tự động ẩn",
+            Self::DataAbout => "Dữ liệu & Phím tắt",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Appearance => "Giao diện",
+            Self::Behavior => "Hành vi",
+            Self::DataAbout => "Dữ liệu",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibilityFilter {
     All,
     Expanded,
@@ -107,6 +151,15 @@ impl VisibilityFilter {
     pub const ALL: [Self; 4] = [Self::All, Self::Expanded, Self::RolledUp, Self::Hidden];
 
     pub const fn label(self) -> &'static str {
+        match self {
+            Self::All => "Tất cả",
+            Self::Expanded => "Đang mở",
+            Self::RolledUp => "Bong bóng",
+            Self::Hidden => "Đang ẩn",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
         match self {
             Self::All => "Tất cả",
             Self::Expanded => "Mở",
@@ -125,6 +178,79 @@ impl VisibilityFilter {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagerHit {
+    None,
+    ToggleSidebar,
+    SelectFilter(VisibilityFilter),
+    SelectStudioSection(StudioSection),
+    NewNote,
+    OpenSettings,
+    BackToNotes,
+    SearchBox,
+    ClearSearch,
+    ToggleAllNotes,
+    EmptyStateAction,
+    CardBody(NoteId),
+    CardMore(NoteId),
+    CardColor(NoteId),
+    CardToggleVisibility(NoteId),
+    ScrollbarThumb,
+    ScrollbarTrack,
+    // Studio: Appearance
+    SettingAppearance(AppearanceMode),
+    SettingTheme(String),
+    SettingBorderStyle(NoteBorderStyle),
+    SettingOpacitySlider,
+    SettingApplyOpacityAll,
+    SettingSizePreset(usize),
+    SettingWidthMinus,
+    SettingWidthPlus,
+    SettingHeightMinus,
+    SettingHeightPlus,
+    // Studio: Behavior
+    SettingStartupToggle,
+    SettingTopmostToggle,
+    SettingAutoHideToggle,
+    SettingAutoHidePreset(u32),
+    SettingAutoHideMinus,
+    SettingAutoHidePlus,
+    // Studio: Data & About
+    OpenDataFolder,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SidebarLayout {
+    pub rect: RectF,
+    pub logo_rect: RectF,
+    pub brand_rect: RectF,
+    pub search_box_rect: RectF,
+    pub search_edit_rect: RectF,
+    pub search_clear_btn: Option<RectF>,
+    pub notes_heading_rect: RectF,
+    pub filter_rows: [(VisibilityFilter, RectF, usize); 4],
+    pub studio_heading_rect: RectF,
+    pub studio_rows: [(StudioSection, RectF); 3],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkspaceShellLayout {
+    pub width: f32,
+    pub height: f32,
+    pub sidebar_visible: bool,
+    pub sidebar: Option<SidebarLayout>,
+    pub main_rect: RectF,
+    pub toolbar_rect: RectF,
+    pub sidebar_toggle_btn: RectF,
+    pub toolbar_title_rect: RectF,
+    pub toolbar_subtitle_rect: RectF,
+    pub saved_badge_rect: Option<RectF>,
+    pub toggle_all_btn: Option<RectF>,
+    pub new_note_btn: Option<RectF>,
+    pub back_btn: Option<RectF>,
+    pub settings_btn: Option<RectF>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StickyCardLayout {
     pub note_id: NoteId,
@@ -134,6 +260,7 @@ pub struct StickyCardLayout {
     pub is_empty_note: bool,
     pub visibility: Visibility,
     pub theme: String,
+    pub opacity: u8,
     pub updated_at: i64,
     pub more_btn: RectF,
     pub color_btn: RectF,
@@ -142,98 +269,105 @@ pub struct StickyCardLayout {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NotesViewLayout {
-    pub width: f32,
-    pub height: f32,
-    pub header_rect: RectF,
-    pub new_note_btn: RectF,
-    pub logo_rect: RectF,
-    pub brand_rect: RectF,
-    pub settings_btn: RectF,
-    pub search_row_rect: RectF,
-    pub search_box_rect: RectF,
+    pub shell: WorkspaceShellLayout,
+    pub compact_search_box: Option<RectF>,
+    pub compact_search_edit: Option<RectF>,
+    pub compact_search_clear: Option<RectF>,
+    pub compact_filter_bar: Option<RectF>,
+    pub compact_filter_chips: Option<[(VisibilityFilter, RectF, usize); 4]>,
     pub search_edit_rect: RectF,
-    pub search_clear_btn: Option<RectF>,
-    pub filter_strip_rect: RectF,
-    pub filter_chips: [(VisibilityFilter, RectF, usize); 4],
-    pub toggle_all_btn: RectF,
     pub any_visible_notes: bool,
     pub viewport_rect: RectF,
+    pub columns: usize,
+    pub cards: Vec<StickyCardLayout>,
+    pub empty_cta_btn: Option<RectF>,
     pub content_height: f32,
-    pub max_scroll: f32,
     pub scroll_y: f32,
+    pub max_scroll: f32,
     pub scrollbar_track: Option<RectF>,
     pub scrollbar_thumb: Option<RectF>,
-    pub cards: Vec<StickyCardLayout>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct SettingsViewLayout {
-    pub width: f32,
-    pub height: f32,
-    pub header_rect: RectF,
-    pub back_btn: RectF,
-    pub title_rect: RectF,
-    pub saved_badge_rect: RectF,
+pub struct StudioViewLayout {
+    pub shell: WorkspaceShellLayout,
+    pub section: StudioSection,
+    pub compact_segment_bar: Option<RectF>,
+    pub compact_segments: Option<[(StudioSection, RectF); 3]>,
     pub viewport_rect: RectF,
+    pub split_preview: bool,
+    pub preview_panel: Option<RectF>,
+    pub preview_note_rect: RectF,
+    pub preview_bubble_rect: RectF,
+    pub preview_opacity_track: RectF,
+    // Appearance section
+    pub appearance_group: Option<RectF>,
+    pub appearance_cards: [(AppearanceMode, RectF); 3],
+    pub appearance_header_rect: RectF,
+    pub theme_group: Option<RectF>,
+    pub theme_swatches: [(String, RectF); 5],
+    pub border_group: Option<RectF>,
+    pub border_segments: [(NoteBorderStyle, RectF); 2],
+    pub opacity_group: Option<RectF>,
+    pub opacity_slider_track: RectF,
+    pub opacity_apply_all_btn: RectF,
+    pub size_group: Option<RectF>,
+    pub size_presets: [(usize, RectF); 3],
+    pub width_minus: RectF,
+    pub width_plus: RectF,
+    pub width_value: RectF,
+    pub height_minus: RectF,
+    pub height_plus: RectF,
+    pub height_value: RectF,
+    // Behavior section
+    pub startup_group: Option<RectF>,
+    pub startup_row: RectF,
+    pub startup_toggle: RectF,
+    pub topmost_row: RectF,
+    pub topmost_toggle: RectF,
+    pub autohide_group: Option<RectF>,
+    pub autohide_row: RectF,
+    pub autohide_toggle: RectF,
+    pub autohide_presets_bar: RectF,
+    pub autohide_presets: [(u32, RectF); 4],
+    pub autohide_minus: RectF,
+    pub autohide_plus: RectF,
+    pub autohide_value: RectF,
+    pub autohide_desc: RectF,
+    // Data & About section
+    pub data_group: Option<RectF>,
+    pub data_path_rect: RectF,
+    pub open_folder_btn: RectF,
+    pub shortcuts_group: Option<RectF>,
+    pub shortcut_rows: [RectF; 5],
+    pub about_group: Option<RectF>,
+    pub about_logo_rect: RectF,
+    pub about_title_rect: RectF,
+    pub about_version_rect: RectF,
+    pub about_desc_rect: RectF,
+    // Scroll
     pub content_height: f32,
-    pub max_scroll: f32,
     pub scroll_y: f32,
+    pub max_scroll: f32,
     pub scrollbar_track: Option<RectF>,
     pub scrollbar_thumb: Option<RectF>,
-    pub startup_card_rect: RectF,
-    pub startup_toggle_rect: RectF,
-    pub autohide_card_rect: RectF,
-    pub autohide_toggle_rect: RectF,
-    pub autohide_preset_btns: [(u32, RectF); 4],
-    pub autohide_minus_btn: RectF,
-    pub autohide_value_rect: RectF,
-    pub autohide_plus_btn: RectF,
-    pub defaults_card_rect: RectF,
-    pub always_on_top_toggle_rect: RectF,
-    pub width_minus_btn: RectF,
-    pub width_value_rect: RectF,
-    pub width_plus_btn: RectF,
-    pub height_minus_btn: RectF,
-    pub height_value_rect: RectF,
-    pub height_plus_btn: RectF,
-    pub theme_swatches: [(String, RectF); 5],
-    pub opacity_section_divider_y: f32,
-    pub opacity_slider_track: RectF,
-    pub storage_card_rect: RectF,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ManagerHit {
-    None,
-    NewNote,
-    SearchBox,
-    SearchClear,
-    OpenSettings,
-    BackToNotes,
-    FilterChip(VisibilityFilter),
-    ToggleAllVisibility,
-    ScrollbarTrack,
-    ScrollbarThumb,
-    CardBody(NoteId),
-    CardMore(NoteId),
-    CardColor(NoteId),
-    CardToggleVisibility(NoteId),
-    SettingStartupToggle,
-    SettingAutoHideToggle,
-    SettingAutoHidePreset(u32),
-    SettingAutoHideMinus,
-    SettingAutoHidePlus,
-    SettingAlwaysOnTopToggle,
-    SettingWidthMinus,
-    SettingWidthPlus,
-    SettingHeightMinus,
-    SettingHeightPlus,
-    SettingTheme(String),
-    SettingOpacitySlider,
+const ZERO_RECT: RectF = RectF::new(0.0, 0.0, 0.0, 0.0);
+
+/// Decides whether the Floating Inset Sidebar is shown at the given window width.
+pub fn resolve_sidebar_visible(width: f32, sidebar_override: Option<bool>) -> bool {
+    if width < SIDEBAR_FORCE_HIDE_WIDTH_DIP {
+        false
+    } else if let Some(forced) = sidebar_override {
+        forced
+    } else {
+        width >= SIDEBAR_AUTO_OPEN_WIDTH_DIP
+    }
 }
 
-/// Counts `[All, Expanded, RolledUp | Bubble, Hidden]` notes from `notes`.
-pub fn filter_counts(notes: &[Note]) -> [usize; 4] {
+/// Computes `[all, expanded, rolled_up_or_bubble, hidden]` counts across `notes`.
+pub fn compute_filter_counts(notes: &[Note]) -> [usize; 4] {
     let mut expanded = 0usize;
     let mut rolled_up = 0usize;
     let mut hidden = 0usize;
@@ -307,9 +441,11 @@ fn estimate_card_height(title: &str, preview: &str, is_empty: bool, card_width: 
         return CARD_MIN_HEIGHT_DIP;
     }
 
-    let inner_w = (card_width - 24.0).max(80.0);
+    let inner_w = (card_width - 26.0).max(80.0);
     let title_cpl = (inner_w / 7.2).max(10.0);
-    let title_lines = (title.chars().count() as f32 / title_cpl).ceil().clamp(1.0, 2.0);
+    let title_lines = (title.chars().count() as f32 / title_cpl)
+        .ceil()
+        .clamp(1.0, 2.0);
     let title_h = title_lines * 19.0;
 
     let preview_h = if preview.is_empty() {
@@ -323,12 +459,12 @@ fn estimate_card_height(title: &str, preview: &str, is_empty: bool, card_width: 
         est_lines.min(3.5) * 17.0 + 4.0
     };
 
-    // Accent strip (5) + metadata row (24) + gap (2) + title + preview + footer reserve (34).
-    (65.0 + title_h + preview_h).clamp(CARD_MIN_HEIGHT_DIP, CARD_MAX_HEIGHT_DIP)
+    // Accent strip (4) + metadata row (24) + gap (2) + title + preview + footer reserve (34).
+    (66.0 + title_h + preview_h).clamp(CARD_MIN_HEIGHT_DIP, CARD_MAX_HEIGHT_DIP)
 }
 
 fn compute_scrollbar(
-    width: f32,
+    right_edge: f32,
     viewport_top: f32,
     viewport_bottom: f32,
     content_height: f32,
@@ -340,10 +476,11 @@ fn compute_scrollbar(
     let clamped_scroll = safe_scroll.clamp(0.0, max_scroll);
 
     let (track, thumb) = if max_scroll > 0.5 && viewport_h > 20.0 {
+        let left = (right_edge - 9.0).max(0.0);
         let track = RectF::new(
-            (width - 9.0).max(0.0),
+            left,
             viewport_top + 6.0,
-            (width - 9.0 + SCROLLBAR_WIDTH_DIP).max(0.0).min(width),
+            (left + SCROLLBAR_WIDTH_DIP).min(right_edge),
             viewport_bottom - 6.0,
         );
         let track_h = track.height();
@@ -359,6 +496,222 @@ fn compute_scrollbar(
     (max_scroll, clamped_scroll, track, thumb)
 }
 
+fn build_sidebar_layout(
+    height: f32,
+    filter_counts: [usize; 4],
+    has_search_text: bool,
+) -> SidebarLayout {
+    let rect = RectF::new(
+        SIDEBAR_MARGIN_DIP,
+        SIDEBAR_MARGIN_DIP,
+        SIDEBAR_MARGIN_DIP + SIDEBAR_WIDTH_DIP,
+        (height - SIDEBAR_MARGIN_DIP).max(SIDEBAR_MARGIN_DIP + 120.0),
+    );
+    let inner_left = rect.left + 12.0;
+    let inner_right = rect.right - 12.0;
+    let inner_w = (inner_right - inner_left).max(40.0);
+
+    let logo_rect = RectF::from_xywh(inner_left + 2.0, rect.top + 14.0, LOGO_SIZE_DIP, LOGO_SIZE_DIP);
+    let brand_rect = RectF::new(
+        logo_rect.right + 8.0,
+        logo_rect.top - 1.0,
+        inner_right,
+        logo_rect.bottom + 1.0,
+    );
+
+    let search_top = logo_rect.bottom + 14.0;
+    let search_box_rect = RectF::from_xywh(inner_left, search_top, inner_w, SEARCH_BOX_HEIGHT);
+    let search_clear_btn = if has_search_text {
+        Some(RectF::from_xywh(
+            search_box_rect.right - 26.0,
+            search_box_rect.top + 4.0,
+            22.0,
+            24.0,
+        ))
+    } else {
+        None
+    };
+    let edit_right = search_clear_btn.map_or(search_box_rect.right - 8.0, |c| c.left - 2.0);
+    let search_edit_rect = RectF::new(
+        search_box_rect.left + 28.0,
+        search_box_rect.top + 5.0,
+        edit_right.max(search_box_rect.left + 32.0),
+        search_box_rect.bottom - 5.0,
+    );
+
+    let notes_heading_rect = RectF::from_xywh(inner_left + 6.0, search_box_rect.bottom + 16.0, inner_w - 6.0, 18.0);
+    let mut y = notes_heading_rect.bottom + 4.0;
+    let filter_rows = VisibilityFilter::ALL.map(|filter| {
+        let row = RectF::from_xywh(inner_left, y, inner_w, SIDEBAR_ROW_HEIGHT);
+        y += SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
+        let idx = match filter {
+            VisibilityFilter::All => 0,
+            VisibilityFilter::Expanded => 1,
+            VisibilityFilter::RolledUp => 2,
+            VisibilityFilter::Hidden => 3,
+        };
+        (filter, row, filter_counts[idx])
+    });
+
+    let studio_heading_rect = RectF::from_xywh(inner_left + 6.0, y + 16.0, inner_w - 6.0, 18.0);
+    let mut sy = studio_heading_rect.bottom + 4.0;
+    let studio_rows = StudioSection::ALL.map(|sec| {
+        let row = RectF::from_xywh(inner_left, sy, inner_w, SIDEBAR_ROW_HEIGHT);
+        sy += SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
+        (sec, row)
+    });
+
+    SidebarLayout {
+        rect,
+        logo_rect,
+        brand_rect,
+        search_box_rect,
+        search_edit_rect,
+        search_clear_btn,
+        notes_heading_rect,
+        filter_rows,
+        studio_heading_rect,
+        studio_rows,
+    }
+}
+
+fn build_shell(
+    width: f32,
+    height: f32,
+    tab: ManagerTab,
+    title_is_studio: bool,
+    sidebar_override: Option<bool>,
+    filter_counts: [usize; 4],
+    has_search_text: bool,
+) -> WorkspaceShellLayout {
+    let w = width.max(0.0);
+    let h = height.max(0.0);
+    let sidebar_visible = resolve_sidebar_visible(w, sidebar_override);
+    let sidebar = sidebar_visible.then(|| build_sidebar_layout(h, filter_counts, has_search_text));
+
+    let main_left = sidebar
+        .as_ref()
+        .map_or(0.0, |sb| sb.rect.right + SIDEBAR_MARGIN_DIP);
+    let main_rect = RectF::new(main_left, 0.0, w.max(main_left), h);
+    let toolbar_rect = RectF::new(main_rect.left, 0.0, main_rect.right, TOOLBAR_HEIGHT_DIP);
+
+    let pad_x = if sidebar_visible {
+        OUTER_PAD_DIP
+    } else {
+        COMPACT_PAD_DIP
+    };
+    let tb_cy = TOOLBAR_HEIGHT_DIP * 0.5;
+    let show_toggle_btn = w >= SIDEBAR_FORCE_HIDE_WIDTH_DIP;
+
+    let (sidebar_toggle_btn, mut title_left) = if show_toggle_btn {
+        let btn = RectF::from_xywh(
+            main_rect.left + pad_x - 4.0,
+            tb_cy - TOOLBAR_BTN_SIZE * 0.5,
+            TOOLBAR_BTN_SIZE,
+            TOOLBAR_BTN_SIZE,
+        );
+        (btn, btn.right + 8.0)
+    } else {
+        (ZERO_RECT, main_rect.left + pad_x)
+    };
+
+    let right_edge = main_rect.right - pad_x;
+    let (toggle_all_btn, new_note_btn, back_btn, settings_btn, saved_badge_rect, title_right) =
+        match tab {
+            ManagerTab::Notes => {
+                let settings_b = if !sidebar_visible {
+                    Some(RectF::from_xywh(
+                        right_edge - TOOLBAR_BTN_SIZE,
+                        tb_cy - TOOLBAR_BTN_SIZE * 0.5,
+                        TOOLBAR_BTN_SIZE,
+                        TOOLBAR_BTN_SIZE,
+                    ))
+                } else {
+                    None
+                };
+                let new_right = settings_b.map_or(right_edge, |b| b.left - 6.0);
+                let new_w = if main_rect.width() >= 520.0 {
+                    124.0
+                } else {
+                    TOOLBAR_BTN_SIZE
+                };
+                let new_btn = RectF::from_xywh(
+                    (new_right - new_w).max(main_rect.left + 80.0),
+                    tb_cy - 15.0,
+                    new_w,
+                    30.0,
+                );
+                let toggle_all = RectF::from_xywh(
+                    (new_btn.left - 6.0 - TOOLBAR_BTN_SIZE).max(main_rect.left + 40.0),
+                    tb_cy - TOOLBAR_BTN_SIZE * 0.5,
+                    TOOLBAR_BTN_SIZE,
+                    TOOLBAR_BTN_SIZE,
+                );
+                (
+                    Some(toggle_all),
+                    Some(new_btn),
+                    None,
+                    settings_b,
+                    None,
+                    (toggle_all.left - 10.0).max(title_left),
+                )
+            }
+            ManagerTab::Settings => {
+                let back = if !sidebar_visible {
+                    let b = RectF::from_xywh(title_left, tb_cy - 15.0, 28.0, 30.0);
+                    title_left = b.right + 6.0;
+                    Some(b)
+                } else {
+                    None
+                };
+                let badge_w = 72.0;
+                let badge = RectF::from_xywh(
+                    (right_edge - badge_w).max(title_left),
+                    tb_cy - 11.0,
+                    badge_w,
+                    22.0,
+                );
+                (
+                    None,
+                    None,
+                    back,
+                    None,
+                    Some(badge),
+                    (badge.left - 8.0).max(title_left),
+                )
+            }
+        };
+
+    let (toolbar_title_rect, toolbar_subtitle_rect) = if title_is_studio {
+        (
+            RectF::new(title_left, 8.0, title_right, 30.0),
+            RectF::new(title_left, 29.0, title_right, 45.0),
+        )
+    } else {
+        (
+            RectF::new(title_left, tb_cy - 13.0, title_right, tb_cy + 13.0),
+            ZERO_RECT,
+        )
+    };
+
+    WorkspaceShellLayout {
+        width: w,
+        height: h,
+        sidebar_visible,
+        sidebar,
+        main_rect,
+        toolbar_rect,
+        sidebar_toggle_btn,
+        toolbar_title_rect,
+        toolbar_subtitle_rect,
+        saved_badge_rect,
+        toggle_all_btn,
+        new_note_btn,
+        back_btn,
+        settings_btn,
+    }
+}
+
 struct CardContent<'a> {
     note: &'a Note,
     title: String,
@@ -366,25 +719,56 @@ struct CardContent<'a> {
     is_empty_note: bool,
 }
 
-fn stack_single_column(items: &[CardContent<'_>], card_w: f32) -> (Vec<(RectF, usize)>, f32) {
-    if items.is_empty() {
-        return (Vec::new(), 0.0);
+fn masonry_columns(avail_width: f32) -> usize {
+    if avail_width >= 820.0 {
+        3
+    } else if avail_width >= 520.0 {
+        2
+    } else {
+        1
     }
-
-    let top_pad = 10.0_f32;
-    let bottom_pad = 14.0_f32;
-    let mut y = top_pad;
-    let mut placements = Vec::with_capacity(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        let h = estimate_card_height(&item.title, &item.preview, item.is_empty_note, card_w);
-        placements.push((RectF::from_xywh(OUTER_PAD_DIP, y, card_w, h), idx));
-        y += h + CARD_GAP_DIP;
-    }
-
-    let content_height = (y - CARD_GAP_DIP) + bottom_pad;
-    (placements, content_height)
 }
 
+fn layout_masonry_cards(
+    items: &[CardContent<'_>],
+    area_left: f32,
+    area_width: f32,
+    viewport_top: f32,
+) -> (usize, Vec<(RectF, usize)>, f32) {
+    let cols = masonry_columns(area_width);
+    if items.is_empty() {
+        return (cols, Vec::new(), 0.0);
+    }
+
+    let total_gap = CARD_GAP_DIP * (cols.saturating_sub(1) as f32);
+    let card_w = ((area_width - total_gap) / cols as f32).max(160.0);
+    let mut col_heights = vec![10.0_f32; cols];
+    let mut placements = Vec::with_capacity(items.len());
+
+    for (idx, item) in items.iter().enumerate() {
+        // Place each card into the shortest column to keep multi-column rhythm balanced.
+        let mut best_col = 0usize;
+        let mut best_y = col_heights[0];
+        for (c, &cy) in col_heights.iter().enumerate().skip(1) {
+            if cy < best_y - 0.5 {
+                best_y = cy;
+                best_col = c;
+            }
+        }
+        let x = area_left + best_col as f32 * (card_w + CARD_GAP_DIP);
+        let h = estimate_card_height(&item.title, &item.preview, item.is_empty_note, card_w);
+        placements.push((RectF::from_xywh(x, viewport_top + best_y, card_w, h), idx));
+        col_heights[best_col] = best_y + h + CARD_GAP_DIP;
+    }
+
+    let max_col = col_heights
+        .into_iter()
+        .fold(0.0_f32, f32::max);
+    let content_height = (max_col - CARD_GAP_DIP).max(0.0) + 18.0;
+    (cols, placements, content_height)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn compute_notes_view(
     width: f32,
     height: f32,
@@ -393,116 +777,78 @@ pub fn compute_notes_view(
     has_search_text: bool,
     scroll_y: f32,
     any_visible_notes: bool,
+    sidebar_override: Option<bool>,
 ) -> NotesViewLayout {
-    let w = width.max(0.0);
-    let h = height.max(0.0);
-
-    // Header bar (52 DIP): [+]  [logo] RiNotes                [gear]
-    let header_rect = RectF::from_xywh(0.0, 0.0, w, HEADER_HEIGHT_DIP);
-    let btn_y = (HEADER_HEIGHT_DIP - HEADER_BTN_SIZE) * 0.5;
-    let new_note_btn = RectF::from_xywh(OUTER_PAD_DIP, btn_y, HEADER_BTN_SIZE, HEADER_BTN_SIZE);
-    let settings_btn = RectF::from_xywh(
-        (w - OUTER_PAD_DIP - HEADER_BTN_SIZE).max(0.0),
-        btn_y,
-        HEADER_BTN_SIZE,
-        HEADER_BTN_SIZE,
-    );
-    let logo_rect = RectF::from_xywh(
-        new_note_btn.right + 10.0,
-        (HEADER_HEIGHT_DIP - LOGO_SIZE_DIP) * 0.5,
-        LOGO_SIZE_DIP,
-        LOGO_SIZE_DIP,
-    );
-    let brand_left = logo_rect.right + 8.0;
-    let brand_right = (settings_btn.left - 8.0).max(brand_left);
-    let brand_rect = RectF::new(brand_left, 10.0, brand_right, HEADER_HEIGHT_DIP - 10.0);
-
-    // Search row (44 DIP).
-    let search_row_rect = RectF::from_xywh(0.0, HEADER_HEIGHT_DIP, w, SEARCH_ROW_HEIGHT_DIP);
-    let search_box_w = (w - OUTER_PAD_DIP * 2.0).max(0.0);
-    let search_box_y = search_row_rect.top + (SEARCH_ROW_HEIGHT_DIP - SEARCH_BOX_HEIGHT) * 0.5;
-    let search_box_rect =
-        RectF::from_xywh(OUTER_PAD_DIP, search_box_y, search_box_w, SEARCH_BOX_HEIGHT);
-
-    let search_clear_btn = if has_search_text && search_box_rect.width() >= 90.0 {
-        let size = 24.0;
-        Some(RectF::from_xywh(
-            search_box_rect.right - 5.0 - size,
-            search_box_rect.center_y() - size * 0.5,
-            size,
-            size,
-        ))
-    } else {
-        None
-    };
-
-    let edit_left = (search_box_rect.left + 34.0).min(search_box_rect.right);
-    let edit_right = match search_clear_btn {
-        Some(clear) => (clear.left - 4.0).max(edit_left),
-        None => (search_box_rect.right - 10.0).max(edit_left),
-    };
-    let search_edit_rect = RectF::new(
-        edit_left,
-        search_box_rect.top + 6.0,
-        edit_right,
-        (search_box_rect.bottom - 6.0).max(search_box_rect.top + 6.0),
+    let counts = compute_filter_counts(notes);
+    let shell = build_shell(
+        width,
+        height,
+        ManagerTab::Notes,
+        false,
+        sidebar_override,
+        counts,
+        has_search_text,
     );
 
-    // Compact filter bar (34 DIP).
-    let filter_top = search_row_rect.bottom;
-    let filter_strip_rect = RectF::from_xywh(0.0, filter_top, w, FILTER_HEIGHT_DIP);
-    let eye_y = filter_top + (FILTER_HEIGHT_DIP - EYE_BTN_SIZE) * 0.5;
-    let toggle_all_btn = RectF::from_xywh(
-        (w - OUTER_PAD_DIP - TOGGLE_ALL_BTN_W).max(0.0),
-        eye_y,
-        TOGGLE_ALL_BTN_W,
-        EYE_BTN_SIZE,
+    let mut viewport_top = TOOLBAR_HEIGHT_DIP + 2.0;
+    let (compact_search_box, compact_search_edit, compact_search_clear, compact_filter_bar, compact_filter_chips) =
+        if !shell.sidebar_visible {
+            let left = shell.main_rect.left + COMPACT_PAD_DIP;
+            let right = shell.main_rect.right - COMPACT_PAD_DIP;
+            let w = (right - left).max(60.0);
+            let sbox = RectF::from_xywh(left, viewport_top + 4.0, w, SEARCH_BOX_HEIGHT);
+            let sclear = if has_search_text {
+                Some(RectF::from_xywh(sbox.right - 26.0, sbox.top + 4.0, 22.0, 24.0))
+            } else {
+                None
+            };
+            let edit_r = sclear.map_or(sbox.right - 10.0, |c| c.left - 2.0);
+            let sedit = RectF::new(sbox.left + 28.0, sbox.top + 5.0, edit_r.max(sbox.left + 32.0), sbox.bottom - 5.0);
+
+            let fbar = RectF::from_xywh(left, sbox.bottom + 8.0, w, SUBBAR_HEIGHT_DIP - 4.0);
+            let seg_w = (fbar.width() - 6.0).max(40.0) / 4.0;
+            let chips = [
+                VisibilityFilter::All,
+                VisibilityFilter::Expanded,
+                VisibilityFilter::RolledUp,
+                VisibilityFilter::Hidden,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let chip = RectF::from_xywh(fbar.left + 3.0 + i as f32 * seg_w, fbar.top + 3.0, seg_w, fbar.height() - 6.0);
+                (f, chip, counts[i])
+            })
+            .collect::<Vec<_>>();
+            let chips_arr = [
+                chips[0],
+                chips[1],
+                chips[2],
+                chips[3],
+            ];
+            viewport_top = fbar.bottom + 6.0;
+            (Some(sbox), Some(sedit), sclear, Some(fbar), Some(chips_arr))
+        } else {
+            (None, None, None, None, None)
+        };
+
+    let search_edit_rect = shell
+        .sidebar
+        .as_ref()
+        .map(|sb| sb.search_edit_rect)
+        .or(compact_search_edit)
+        .unwrap_or(ZERO_RECT);
+
+    let viewport_rect = RectF::new(
+        shell.main_rect.left,
+        viewport_top,
+        shell.main_rect.right,
+        shell.main_rect.bottom.max(viewport_top),
     );
-
-    let counts = filter_counts(notes);
-    let chip_y = filter_top + (FILTER_HEIGHT_DIP - FILTER_CHIP_HEIGHT) * 0.5;
-    let chip_gap = 4.0_f32;
-    let chip_max_right = (toggle_all_btn.left - 8.0).max(OUTER_PAD_DIP);
-    let chip_avail = (chip_max_right - OUTER_PAD_DIP).max(0.0);
-    let total_chip_gaps = chip_gap * 3.0;
-    let chip_pad = if w >= 380.0 { 18.0 } else { 15.0 };
-
-    let ideal_widths: [f32; 4] = std::array::from_fn(|i| {
-        let label_chars = VisibilityFilter::ALL[i].label().chars().count() as f32;
-        let digits = counts[i].to_string().len() as f32;
-        (label_chars * 5.8 + digits * 6.2 + chip_pad).max(40.0)
-    });
-    let ideal_sum: f32 = ideal_widths.iter().sum();
-    let usable_for_chips = (chip_avail - total_chip_gaps).max(0.0);
-    let scale = if ideal_sum > usable_for_chips && ideal_sum > 0.0 {
-        usable_for_chips / ideal_sum
-    } else {
-        1.0
-    };
-
-    let mut chip_x = OUTER_PAD_DIP;
-    let mut filter_chips = [
-        (VisibilityFilter::All, RectF::new(0.0, 0.0, 0.0, 0.0), 0),
-        (VisibilityFilter::Expanded, RectF::new(0.0, 0.0, 0.0, 0.0), 0),
-        (VisibilityFilter::RolledUp, RectF::new(0.0, 0.0, 0.0, 0.0), 0),
-        (VisibilityFilter::Hidden, RectF::new(0.0, 0.0, 0.0, 0.0), 0),
-    ];
-    for (i, &vis_filter) in VisibilityFilter::ALL.iter().enumerate() {
-        let cw = ideal_widths[i] * scale;
-        let right = (chip_x + cw).min(chip_max_right);
-        let rect = RectF::new(chip_x, chip_y, right.max(chip_x), chip_y + FILTER_CHIP_HEIGHT);
-        filter_chips[i] = (vis_filter, rect, counts[i]);
-        chip_x = rect.right + chip_gap;
-    }
-
-    // Viewport fills cleanly to the bottom edge.
-    let viewport_top = filter_strip_rect.bottom;
-    let viewport_bottom = h.max(viewport_top);
-    let viewport_rect = RectF::new(0.0, viewport_top, w, viewport_bottom);
 
     let filtered_items: Vec<CardContent<'_>> = notes
         .iter()
-        .filter(|note| filter.matches(note.visibility))
+        .filter(|n| filter.matches(n.visibility))
         .map(|note| {
             let (title, preview, is_empty_note) = extract_title_and_preview(&note.content);
             CardContent {
@@ -514,324 +860,687 @@ pub fn compute_notes_view(
         })
         .collect();
 
-    let full_card_w = (w - OUTER_PAD_DIP * 2.0).max(100.0);
-    let (mut placements, mut content_height) = stack_single_column(&filtered_items, full_card_w);
-    let needs_scrollbar =
-        content_height > viewport_rect.height() + 0.5 && viewport_rect.height() > 20.0;
-    if needs_scrollbar {
-        let sb_card_w = (full_card_w - SCROLLBAR_RESERVE_DIP).max(100.0);
-        let recomputed = stack_single_column(&filtered_items, sb_card_w);
-        placements = recomputed.0;
-        content_height = recomputed.1;
-    }
+    let pad_x = if shell.sidebar_visible {
+        OUTER_PAD_DIP
+    } else {
+        COMPACT_PAD_DIP
+    };
+    let raw_avail = (viewport_rect.width() - pad_x * 2.0 - SCROLLBAR_RESERVE_DIP).max(160.0);
+    let area_width = raw_avail.min(CONTENT_MAX_WIDTH_DIP);
+    let area_left = viewport_rect.left + pad_x + (raw_avail - area_width) * 0.5;
 
-    let (max_scroll, clamped_scroll, scrollbar_track, scrollbar_thumb) =
-        compute_scrollbar(w, viewport_top, viewport_bottom, content_height, scroll_y);
+    let (columns, raw_placements, content_height) =
+        layout_masonry_cards(&filtered_items, area_left, area_width, viewport_rect.top);
+    let (max_scroll, clamped_scroll, scrollbar_track, scrollbar_thumb) = compute_scrollbar(
+        viewport_rect.right,
+        viewport_rect.top,
+        viewport_rect.bottom,
+        content_height,
+        scroll_y,
+    );
 
-    let mut cards = Vec::with_capacity(placements.len());
-    for (doc_rect, idx) in placements {
-        let item = &filtered_items[idx];
-        let rect = RectF::from_xywh(
-            doc_rect.left,
-            viewport_top + doc_rect.top - clamped_scroll,
-            doc_rect.width(),
-            doc_rect.height(),
-        );
-        let more_btn = RectF::from_xywh(
-            (rect.right - 8.0 - MORE_BTN_W).max(rect.left),
-            rect.top + CARD_ACCENT_BAR_DIP + 4.0,
-            MORE_BTN_W,
-            MORE_BTN_H,
-        );
-        let footer_btn_y = (rect.bottom
-            - CARD_FOOTER_HEIGHT_DIP
-            + (CARD_FOOTER_HEIGHT_DIP - CARD_ACTION_BTN_SIZE) * 0.5)
-            .max(rect.top);
-        let toggle_vis_btn = RectF::from_xywh(
-            (rect.right - 8.0 - CARD_ACTION_BTN_SIZE).max(rect.left),
-            footer_btn_y,
-            CARD_ACTION_BTN_SIZE,
-            CARD_ACTION_BTN_SIZE,
-        );
-        let color_btn = RectF::from_xywh(
-            (toggle_vis_btn.left - CARD_ACTION_BTN_GAP - CARD_ACTION_BTN_SIZE).max(rect.left),
-            footer_btn_y,
-            CARD_ACTION_BTN_SIZE,
-            CARD_ACTION_BTN_SIZE,
-        );
+    let cards = raw_placements
+        .into_iter()
+        .map(|(base_rect, idx)| {
+            let item = &filtered_items[idx];
+            let rect = RectF::new(
+                base_rect.left,
+                base_rect.top - clamped_scroll,
+                base_rect.right,
+                base_rect.bottom - clamped_scroll,
+            );
+            let meta_top = rect.top + CARD_ACCENT_BAR_DIP + 3.0;
+            let more_btn = RectF::from_xywh(rect.right - 8.0 - MORE_BTN_W, meta_top, MORE_BTN_W, MORE_BTN_H);
+            let footer_cy = rect.bottom - CARD_FOOTER_HEIGHT_DIP * 0.5;
+            let btn_top = footer_cy - CARD_ACTION_BTN_SIZE * 0.5;
+            let toggle_vis_btn = RectF::from_xywh(
+                rect.right - 8.0 - CARD_ACTION_BTN_SIZE,
+                btn_top,
+                CARD_ACTION_BTN_SIZE,
+                CARD_ACTION_BTN_SIZE,
+            );
+            let color_btn = RectF::from_xywh(
+                toggle_vis_btn.left - CARD_ACTION_BTN_GAP - CARD_ACTION_BTN_SIZE,
+                btn_top,
+                CARD_ACTION_BTN_SIZE,
+                CARD_ACTION_BTN_SIZE,
+            );
+            StickyCardLayout {
+                note_id: item.note.id.clone(),
+                rect,
+                title: item.title.clone(),
+                preview: item.preview.clone(),
+                is_empty_note: item.is_empty_note,
+                visibility: item.note.visibility,
+                theme: item.note.style.theme.clone(),
+                opacity: item.note.style.opacity,
+                updated_at: item.note.updated_at,
+                more_btn,
+                color_btn,
+                toggle_vis_btn,
+            }
+        })
+        .collect();
 
-        cards.push(StickyCardLayout {
-            note_id: item.note.id.clone(),
-            rect,
-            title: item.title.clone(),
-            preview: item.preview.clone(),
-            is_empty_note: item.is_empty_note,
-            visibility: item.note.visibility,
-            theme: item.note.style.theme.clone(),
-            updated_at: item.note.updated_at,
-            more_btn,
-            color_btn,
-            toggle_vis_btn,
-        });
-    }
+    let empty_cta_btn = if filtered_items.is_empty() {
+        let btn_w = 166.0;
+        let btn_h = 34.0;
+        let cx = viewport_rect.center_x();
+        let cy = viewport_rect.center_y() + 42.0;
+        Some(RectF::from_xywh(cx - btn_w * 0.5, cy, btn_w, btn_h))
+    } else {
+        None
+    };
 
     NotesViewLayout {
-        width: w,
-        height: h,
-        header_rect,
-        new_note_btn,
-        logo_rect,
-        brand_rect,
-        settings_btn,
-        search_row_rect,
-        search_box_rect,
+        shell,
+        compact_search_box,
+        compact_search_edit,
+        compact_search_clear,
+        compact_filter_bar,
+        compact_filter_chips,
         search_edit_rect,
-        search_clear_btn,
-        filter_strip_rect,
-        filter_chips,
-        toggle_all_btn,
         any_visible_notes,
         viewport_rect,
+        columns,
+        cards,
+        empty_cta_btn,
         content_height,
-        max_scroll,
         scroll_y: clamped_scroll,
+        max_scroll,
         scrollbar_track,
         scrollbar_thumb,
-        cards,
     }
 }
 
-pub fn compute_settings_view(width: f32, height: f32, scroll_y: f32) -> SettingsViewLayout {
-    let w = width.max(0.0);
-    let h = height.max(0.0);
+/// Computes the 2-column Customization Studio layout with a pinned Live Preview Studio when wide.
+pub fn compute_studio_view(
+    width: f32,
+    height: f32,
+    section: StudioSection,
+    scroll_y: f32,
+    sidebar_override: Option<bool>,
+    has_search_text: bool,
+    filter_counts: [usize; 4],
+) -> StudioViewLayout {
+    let shell = build_shell(
+        width,
+        height,
+        ManagerTab::Settings,
+        true,
+        sidebar_override,
+        filter_counts,
+        has_search_text,
+    );
 
-    let header_rect = RectF::from_xywh(0.0, 0.0, w, HEADER_HEIGHT_DIP);
-    let back_btn = RectF::from_xywh(OUTER_PAD_DIP, 10.0, 96.0, 32.0);
-    let saved_w = 82.0_f32;
-    let saved_badge_rect =
-        RectF::from_xywh((w - OUTER_PAD_DIP - saved_w).max(0.0), 13.0, saved_w, 26.0);
-    let title_left = back_btn.right + 10.0;
-    let title_right = (saved_badge_rect.left - 8.0).max(title_left);
-    let title_rect = RectF::new(title_left, 0.0, title_right, HEADER_HEIGHT_DIP);
-
-    let viewport_top = HEADER_HEIGHT_DIP;
-    let viewport_bottom = h.max(viewport_top);
-    let viewport_rect = RectF::new(0.0, viewport_top, w, viewport_bottom);
-
-    let startup_h = 86.0_f32;
-    let autohide_h = 154.0_f32;
-    let defaults_h = 268.0_f32;
-    let storage_h = 102.0_f32;
-    let content_height =
-        12.0 + startup_h + SETTINGS_CARD_GAP_DIP + autohide_h + SETTINGS_CARD_GAP_DIP + defaults_h + SETTINGS_CARD_GAP_DIP + storage_h + 16.0;
-
-    let needs_scrollbar =
-        content_height > viewport_rect.height() + 0.5 && viewport_rect.height() > 20.0;
-    let sb_reserve = if needs_scrollbar {
-        SCROLLBAR_RESERVE_DIP
+    let mut viewport_top = TOOLBAR_HEIGHT_DIP + 2.0;
+    let (compact_segment_bar, compact_segments) = if !shell.sidebar_visible {
+        let left = shell.main_rect.left + COMPACT_PAD_DIP;
+        let w = (shell.main_rect.width() - COMPACT_PAD_DIP * 2.0).max(80.0);
+        let bar = RectF::from_xywh(left, viewport_top + 4.0, w, SUBBAR_HEIGHT_DIP - 2.0);
+        let seg_w = (bar.width() - 6.0).max(30.0) / 3.0;
+        let arr = [
+            (
+                StudioSection::Appearance,
+                RectF::from_xywh(bar.left + 3.0, bar.top + 3.0, seg_w, bar.height() - 6.0),
+            ),
+            (
+                StudioSection::Behavior,
+                RectF::from_xywh(bar.left + 3.0 + seg_w, bar.top + 3.0, seg_w, bar.height() - 6.0),
+            ),
+            (
+                StudioSection::DataAbout,
+                RectF::from_xywh(
+                    bar.left + 3.0 + seg_w * 2.0,
+                    bar.top + 3.0,
+                    seg_w,
+                    bar.height() - 6.0,
+                ),
+            ),
+        ];
+        viewport_top = bar.bottom + 8.0;
+        (Some(bar), Some(arr))
     } else {
-        0.0
+        (None, None)
     };
-    let (max_scroll, clamped_scroll, scrollbar_track, scrollbar_thumb) =
-        compute_scrollbar(w, viewport_top, viewport_bottom, content_height, scroll_y);
 
-    let usable_w = (w - sb_reserve).max(0.0);
-    let col_w = (usable_w - OUTER_PAD_DIP * 2.0).clamp(200.0, SETTINGS_MAX_WIDTH_DIP);
-    let col_x = ((usable_w - col_w) * 0.5).max(0.0);
+    let viewport_rect = RectF::new(
+        shell.main_rect.left,
+        viewport_top,
+        shell.main_rect.right,
+        shell.main_rect.bottom.max(viewport_top),
+    );
+    let pad_x = if shell.sidebar_visible {
+        OUTER_PAD_DIP
+    } else {
+        COMPACT_PAD_DIP
+    };
 
-    let mut doc_y = 12.0_f32;
-    let shift = |dy: f32| viewport_top + dy - clamped_scroll;
-    let stepper_total_w = STEPPER_BTN_SIZE * 2.0 + STEPPER_VAL_W + 8.0;
+    let split_preview = section == StudioSection::Appearance
+        && shell.main_rect.width() >= STUDIO_SPLIT_BREAKPOINT_DIP;
 
-    // Card 1: Startup & Reminders.
-    let startup_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, startup_h);
-    let startup_toggle_rect = RectF::from_xywh(
-        (startup_card_rect.right - 16.0 - TOGGLE_W).max(startup_card_rect.left + 12.0),
-        startup_card_rect.top + 42.0,
-        TOGGLE_W,
-        TOGGLE_H,
-    );
-    doc_y += startup_h + SETTINGS_CARD_GAP_DIP;
+    let inner_avail = (viewport_rect.width() - pad_x * 2.0 - SCROLLBAR_RESERVE_DIP).max(200.0);
+    let content_total_w = inner_avail.min(STUDIO_MAX_WIDTH_DIP);
+    let content_left = viewport_rect.left + pad_x + (inner_avail - content_total_w) * 0.5;
 
-    // Card 2: Auto-hide inactive notes.
-    let autohide_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, autohide_h);
-    let autohide_toggle_rect = RectF::from_xywh(
-        (autohide_card_rect.right - 16.0 - TOGGLE_W).max(autohide_card_rect.left + 12.0),
-        autohide_card_rect.top + 36.0,
-        TOGGLE_W,
-        TOGGLE_H,
-    );
-    let preset_gap = 8.0_f32;
-    let inner_w = (autohide_card_rect.width() - 32.0).max(120.0);
-    let preset_w = (inner_w - preset_gap * 3.0) / 4.0;
-    let preset_x0 = autohide_card_rect.left + 16.0;
-    let preset_y = autohide_card_rect.top + 72.0;
-    let autohide_preset_btns: [(u32, RectF); 4] = std::array::from_fn(|i| {
-        let px = preset_x0 + i as f32 * (preset_w + preset_gap);
-        (
-            AUTO_HIDE_PRESETS[i],
-            RectF::from_xywh(px, preset_y, preset_w, PRESET_BTN_H),
-        )
-    });
-    let ah_stepper_left =
-        (autohide_card_rect.right - 16.0 - stepper_total_w).max(autohide_card_rect.left + 12.0);
-    let ah_stepper_y = autohide_card_rect.top + 110.0;
-    let autohide_minus_btn =
-        RectF::from_xywh(ah_stepper_left, ah_stepper_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
-    let autohide_value_rect = RectF::from_xywh(
-        autohide_minus_btn.right + 4.0,
-        ah_stepper_y,
-        STEPPER_VAL_W,
-        STEPPER_BTN_SIZE,
-    );
-    let autohide_plus_btn = RectF::from_xywh(
-        autohide_value_rect.right + 4.0,
-        ah_stepper_y,
-        STEPPER_BTN_SIZE,
-        STEPPER_BTN_SIZE,
-    );
-    doc_y += autohide_h + SETTINGS_CARD_GAP_DIP;
+    let (left_x, left_w, preview_panel) = if split_preview {
+        let preview_gap = 18.0;
+        let preview_w = (content_total_w * 0.37).clamp(224.0, 290.0);
+        let lw = (content_total_w - preview_w - preview_gap)
+            .clamp(220.0, STUDIO_LEFT_MAX_WIDTH_DIP);
+        let pair_w = lw + preview_gap + preview_w;
+        let lx = viewport_rect.left + pad_x + (inner_avail - pair_w) * 0.5;
+        let panel_top = viewport_rect.top + 10.0;
+        let panel_h = (viewport_rect.height() - 26.0).clamp(260.0, 460.0);
+        let panel = RectF::from_xywh(lx + lw + preview_gap, panel_top, preview_w, panel_h);
+        (lx, lw, Some(panel))
+    } else {
+        let lw = content_total_w.min(STUDIO_LEFT_MAX_WIDTH_DIP + 60.0);
+        let lx = content_left + (content_total_w - lw) * 0.5;
+        (lx, lw, None)
+    };
 
-    // Card 3: Default note settings.
-    let defaults_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, defaults_h);
-    let always_on_top_toggle_rect = RectF::from_xywh(
-        (defaults_card_rect.right - 16.0 - TOGGLE_W).max(defaults_card_rect.left + 12.0),
-        defaults_card_rect.top + 36.0,
-        TOGGLE_W,
-        TOGGLE_H,
-    );
-    let def_stepper_left =
-        (defaults_card_rect.right - 16.0 - stepper_total_w).max(defaults_card_rect.left + 12.0);
+    let (preview_note_rect, preview_bubble_rect, preview_opacity_track) =
+        if let Some(panel) = preview_panel {
+            let note_w = (panel.width() - 62.0).clamp(120.0, 196.0);
+            let note_h = (note_w * 0.90).clamp(112.0, 178.0);
+            let note = RectF::from_xywh(panel.left + 16.0, panel.top + 66.0, note_w, note_h);
+            let bubble = RectF::from_xywh(note.left + 6.0, note.bottom + 20.0, 48.0, 48.0);
+            let slider = RectF::from_xywh(panel.right - 34.0, note.top + 16.0, 18.0, note_h - 32.0);
+            (note, bubble, slider)
+        } else {
+            (ZERO_RECT, ZERO_RECT, ZERO_RECT)
+        };
 
-    let width_y = defaults_card_rect.top + 70.0;
-    let width_minus_btn =
-        RectF::from_xywh(def_stepper_left, width_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
-    let width_value_rect = RectF::from_xywh(
-        width_minus_btn.right + 4.0,
-        width_y,
-        STEPPER_VAL_W,
-        STEPPER_BTN_SIZE,
-    );
-    let width_plus_btn = RectF::from_xywh(
-        width_value_rect.right + 4.0,
-        width_y,
-        STEPPER_BTN_SIZE,
-        STEPPER_BTN_SIZE,
-    );
-
-    let height_y = defaults_card_rect.top + 108.0;
-    let height_minus_btn =
-        RectF::from_xywh(def_stepper_left, height_y, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
-    let height_value_rect = RectF::from_xywh(
-        height_minus_btn.right + 4.0,
-        height_y,
-        STEPPER_VAL_W,
-        STEPPER_BTN_SIZE,
-    );
-    let height_plus_btn = RectF::from_xywh(
-        height_value_rect.right + 4.0,
-        height_y,
-        STEPPER_BTN_SIZE,
-        STEPPER_BTN_SIZE,
-    );
-
-    let opacity_section_divider_y = defaults_card_rect.top + 148.0;
-    let swatch_gap = 10.0_f32;
-    let swatch_x0 = defaults_card_rect.left + 16.0;
-    let swatch_y = defaults_card_rect.top + 178.0;
-    let theme_swatches: [(String, RectF); 5] = std::array::from_fn(|i| {
-        let sx = swatch_x0 + i as f32 * (SWATCH_SIZE + swatch_gap);
-        (
-            THEME_IDS[i].to_string(),
-            RectF::from_xywh(sx, swatch_y, SWATCH_SIZE, SWATCH_SIZE),
-        )
-    });
-    let opacity_slider_w = 38.0_f32;
-    let opacity_slider_h = 96.0_f32;
-    let opacity_slider_track = RectF::from_xywh(
-        (defaults_card_rect.right - 16.0 - opacity_slider_w).max(defaults_card_rect.left + 12.0),
-        defaults_card_rect.top + 159.0,
-        opacity_slider_w,
-        opacity_slider_h,
-    );
-    doc_y += defaults_h + SETTINGS_CARD_GAP_DIP;
-
-    // Card 4: Storage & roadmap.
-    let storage_card_rect = RectF::from_xywh(col_x, shift(doc_y), col_w, storage_h);
-
-    SettingsViewLayout {
-        width: w,
-        height: h,
-        header_rect,
-        back_btn,
-        title_rect,
-        saved_badge_rect,
+    // Pass 1: measure section content height for scroll clamping, then offset by `scroll_y`.
+    let mut out = StudioViewLayout {
+        shell,
+        section,
+        compact_segment_bar,
+        compact_segments,
         viewport_rect,
+        split_preview,
+        preview_panel,
+        preview_note_rect,
+        preview_bubble_rect,
+        preview_opacity_track,
+        appearance_group: None,
+        appearance_cards: [
+            (AppearanceMode::Light, ZERO_RECT),
+            (AppearanceMode::Dark, ZERO_RECT),
+            (AppearanceMode::System, ZERO_RECT),
+        ],
+        appearance_header_rect: ZERO_RECT,
+        theme_group: None,
+        theme_swatches: [
+            (THEME_IDS[0].to_string(), ZERO_RECT),
+            (THEME_IDS[1].to_string(), ZERO_RECT),
+            (THEME_IDS[2].to_string(), ZERO_RECT),
+            (THEME_IDS[3].to_string(), ZERO_RECT),
+            (THEME_IDS[4].to_string(), ZERO_RECT),
+        ],
+        border_group: None,
+        border_segments: [
+            (NoteBorderStyle::SoftMac, ZERO_RECT),
+            (NoteBorderStyle::Classic, ZERO_RECT),
+        ],
+        opacity_group: None,
+        opacity_slider_track: ZERO_RECT,
+        opacity_apply_all_btn: ZERO_RECT,
+        size_group: None,
+        size_presets: [(0, ZERO_RECT), (1, ZERO_RECT), (2, ZERO_RECT)],
+        width_minus: ZERO_RECT,
+        width_plus: ZERO_RECT,
+        width_value: ZERO_RECT,
+        height_minus: ZERO_RECT,
+        height_plus: ZERO_RECT,
+        height_value: ZERO_RECT,
+        startup_group: None,
+        startup_row: ZERO_RECT,
+        startup_toggle: ZERO_RECT,
+        topmost_row: ZERO_RECT,
+        topmost_toggle: ZERO_RECT,
+        autohide_group: None,
+        autohide_row: ZERO_RECT,
+        autohide_toggle: ZERO_RECT,
+        autohide_presets_bar: ZERO_RECT,
+        autohide_presets: [
+            (AUTO_HIDE_PRESETS[0], ZERO_RECT),
+            (AUTO_HIDE_PRESETS[1], ZERO_RECT),
+            (AUTO_HIDE_PRESETS[2], ZERO_RECT),
+            (AUTO_HIDE_PRESETS[3], ZERO_RECT),
+        ],
+        autohide_minus: ZERO_RECT,
+        autohide_plus: ZERO_RECT,
+        autohide_value: ZERO_RECT,
+        autohide_desc: ZERO_RECT,
+        data_group: None,
+        data_path_rect: ZERO_RECT,
+        open_folder_btn: ZERO_RECT,
+        shortcuts_group: None,
+        shortcut_rows: [ZERO_RECT; 5],
+        about_group: None,
+        about_logo_rect: ZERO_RECT,
+        about_title_rect: ZERO_RECT,
+        about_version_rect: ZERO_RECT,
+        about_desc_rect: ZERO_RECT,
+        content_height: 0.0,
+        scroll_y: 0.0,
+        max_scroll: 0.0,
+        scrollbar_track: None,
+        scrollbar_thumb: None,
+    };
+
+    let content_height = layout_studio_section_rects(&mut out, section, left_x, left_w, viewport_rect.top, 0.0);
+    let scrollbar_right = viewport_rect.right;
+    let (max_scroll, clamped_scroll, scrollbar_track, scrollbar_thumb) = compute_scrollbar(
+        scrollbar_right,
+        viewport_rect.top,
+        viewport_rect.bottom,
         content_height,
-        max_scroll,
-        scroll_y: clamped_scroll,
-        scrollbar_track,
-        scrollbar_thumb,
-        startup_card_rect,
-        startup_toggle_rect,
-        autohide_card_rect,
-        autohide_toggle_rect,
-        autohide_preset_btns,
-        autohide_minus_btn,
-        autohide_value_rect,
-        autohide_plus_btn,
-        defaults_card_rect,
-        always_on_top_toggle_rect,
-        width_minus_btn,
-        width_value_rect,
-        width_plus_btn,
-        height_minus_btn,
-        height_value_rect,
-        height_plus_btn,
-        theme_swatches,
-        opacity_section_divider_y,
-        opacity_slider_track,
-        storage_card_rect,
+        scroll_y,
+    );
+    if clamped_scroll.abs() > 0.01 {
+        let _ = layout_studio_section_rects(
+            &mut out,
+            section,
+            left_x,
+            left_w,
+            viewport_rect.top,
+            clamped_scroll,
+        );
     }
+
+    out.content_height = content_height;
+    out.scroll_y = clamped_scroll;
+    out.max_scroll = max_scroll;
+    out.scrollbar_track = scrollbar_track;
+    out.scrollbar_thumb = scrollbar_thumb;
+    out
+}
+
+fn layout_studio_section_rects(
+    out: &mut StudioViewLayout,
+    section: StudioSection,
+    left_x: f32,
+    left_w: f32,
+    viewport_top: f32,
+    scroll_y: f32,
+) -> f32 {
+    let mut y = viewport_top + 10.0 - scroll_y;
+    let start_y = y;
+    let inner_pad = 14.0;
+    let group_gap = 12.0;
+
+    match section {
+        StudioSection::Appearance => {
+            // Optional stacked live preview card when narrow (< STUDIO_SPLIT_BREAKPOINT_DIP).
+            if !out.split_preview {
+                let preview_h = 152.0;
+                let note = RectF::from_xywh(left_x + 16.0, y + 38.0, 114.0, 96.0);
+                let bubble = RectF::from_xywh(note.right + 18.0, note.top + 24.0, 44.0, 44.0);
+                let slider = RectF::from_xywh(left_x + left_w - 38.0, y + 36.0, 18.0, 98.0);
+                out.preview_panel = Some(RectF::from_xywh(left_x, y, left_w, preview_h));
+                out.preview_note_rect = note;
+                out.preview_bubble_rect = bubble;
+                out.preview_opacity_track = slider;
+                y += preview_h + group_gap;
+            }
+
+            // 1. Appearance Mode (Light / Dark / System thumbnails)
+            let app_h = 112.0;
+            let app_group = RectF::from_xywh(left_x, y, left_w, app_h);
+            out.appearance_group = Some(app_group);
+            out.appearance_header_rect = RectF::new(
+                app_group.left + inner_pad,
+                app_group.top + 10.0,
+                app_group.right - inner_pad,
+                app_group.top + 28.0,
+            );
+            let card_gap = 10.0;
+            let card_w = ((left_w - inner_pad * 2.0 - card_gap * 2.0) / 3.0).max(58.0);
+            let card_top = app_group.top + 34.0;
+            let card_h = 64.0;
+            out.appearance_cards = [
+                (
+                    AppearanceMode::Light,
+                    RectF::from_xywh(app_group.left + inner_pad, card_top, card_w, card_h),
+                ),
+                (
+                    AppearanceMode::Dark,
+                    RectF::from_xywh(
+                        app_group.left + inner_pad + card_w + card_gap,
+                        card_top,
+                        card_w,
+                        card_h,
+                    ),
+                ),
+                (
+                    AppearanceMode::System,
+                    RectF::from_xywh(
+                        app_group.left + inner_pad + (card_w + card_gap) * 2.0,
+                        card_top,
+                        card_w,
+                        card_h,
+                    ),
+                ),
+            ];
+            y += app_h + group_gap;
+
+            // 2. Default Paper Theme swatches
+            let theme_h = 66.0;
+            let tg = RectF::from_xywh(left_x, y, left_w, theme_h);
+            out.theme_group = Some(tg);
+            let sw_gap = 8.0;
+            let total_sw = SWATCH_SIZE * 5.0 + sw_gap * 4.0;
+            let sw_start_x = (tg.right - inner_pad - total_sw).max(tg.left + inner_pad + 100.0);
+            let sw_top = tg.center_y() - SWATCH_SIZE * 0.5;
+            for (i, theme_id) in THEME_IDS.iter().enumerate() {
+                out.theme_swatches[i] = (
+                    (*theme_id).to_string(),
+                    RectF::from_xywh(
+                        sw_start_x + i as f32 * (SWATCH_SIZE + sw_gap),
+                        sw_top,
+                        SWATCH_SIZE,
+                        SWATCH_SIZE,
+                    ),
+                );
+            }
+            y += theme_h + group_gap;
+
+            // 3. Note Border Style (2-way Segmented Control)
+            let border_h = 56.0;
+            let bg = RectF::from_xywh(left_x, y, left_w, border_h);
+            out.border_group = Some(bg);
+            let seg_w = (left_w * 0.44).clamp(112.0, 168.0);
+            let seg_bar = RectF::from_xywh(
+                bg.right - inner_pad - seg_w,
+                bg.center_y() - 14.0,
+                seg_w,
+                28.0,
+            );
+            let half = (seg_bar.width() - 6.0) * 0.5;
+            out.border_segments = [
+                (
+                    NoteBorderStyle::SoftMac,
+                    RectF::from_xywh(seg_bar.left + 3.0, seg_bar.top + 3.0, half, seg_bar.height() - 6.0),
+                ),
+                (
+                    NoteBorderStyle::Classic,
+                    RectF::from_xywh(
+                        seg_bar.left + 3.0 + half,
+                        seg_bar.top + 3.0,
+                        half,
+                        seg_bar.height() - 6.0,
+                    ),
+                ),
+            ];
+            y += border_h + group_gap;
+
+            // 4. Default Opacity (Vertical phone-volume slider + Apply to all button)
+            let op_h = 138.0;
+            let og = RectF::from_xywh(left_x, y, left_w, op_h);
+            out.opacity_group = Some(og);
+            out.opacity_slider_track = RectF::from_xywh(
+                og.left + inner_pad + 4.0,
+                og.top + 16.0,
+                26.0,
+                op_h - 32.0,
+            );
+            let btn_left = og.left + inner_pad + 46.0;
+            let btn_w = (og.right - inner_pad - btn_left).clamp(120.0, 228.0);
+            out.opacity_apply_all_btn =
+                RectF::from_xywh(btn_left, og.bottom - 44.0, btn_w, 30.0);
+            y += op_h + group_gap;
+
+            // 5. Default Note Size (3 Presets + Width / Height Steppers)
+            let sz_h = 166.0;
+            let sg = RectF::from_xywh(left_x, y, left_w, sz_h);
+            out.size_group = Some(sg);
+            let seg_bar_w = (left_w - inner_pad * 2.0).max(120.0);
+            let seg_top = sg.top + 36.0;
+            let seg_item_w = (seg_bar_w - 6.0) / NOTE_SIZE_PRESETS.len() as f32;
+            for (i, slot) in out
+                .size_presets
+                .iter_mut()
+                .enumerate()
+                .take(NOTE_SIZE_PRESETS.len())
+            {
+                *slot = (
+                    i,
+                    RectF::from_xywh(
+                        sg.left + inner_pad + 3.0 + i as f32 * seg_item_w,
+                        seg_top + 3.0,
+                        seg_item_w,
+                        24.0,
+                    ),
+                );
+            }
+            let row1_cy = sg.top + 96.0;
+            let row2_cy = sg.top + 140.0;
+            let right_end = sg.right - inner_pad;
+            let make_stepper = |cy: f32| {
+                let plus = RectF::from_xywh(
+                    right_end - STEPPER_BTN_SIZE,
+                    cy - STEPPER_BTN_SIZE * 0.5,
+                    STEPPER_BTN_SIZE,
+                    STEPPER_BTN_SIZE,
+                );
+                let val = RectF::from_xywh(plus.left - STEPPER_VAL_W, plus.top, STEPPER_VAL_W, STEPPER_BTN_SIZE);
+                let minus = RectF::from_xywh(val.left - STEPPER_BTN_SIZE, plus.top, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
+                (minus, val, plus)
+            };
+            let (wm, wv, wp) = make_stepper(row1_cy);
+            let (hm, hv, hp) = make_stepper(row2_cy);
+            out.width_minus = wm;
+            out.width_value = wv;
+            out.width_plus = wp;
+            out.height_minus = hm;
+            out.height_value = hv;
+            out.height_plus = hp;
+            y += sz_h;
+        }
+        StudioSection::Behavior => {
+            // 1. General toggles (Launch on startup + Always on top)
+            let gen_h = 104.0;
+            let gg = RectF::from_xywh(left_x, y, left_w, gen_h);
+            out.startup_group = Some(gg);
+            out.startup_row = RectF::from_xywh(gg.left, gg.top, gg.width(), 52.0);
+            out.startup_toggle = RectF::from_xywh(
+                gg.right - inner_pad - TOGGLE_W,
+                out.startup_row.center_y() - TOGGLE_H * 0.5,
+                TOGGLE_W,
+                TOGGLE_H,
+            );
+            out.topmost_row = RectF::from_xywh(gg.left, gg.top + 52.0, gg.width(), 52.0);
+            out.topmost_toggle = RectF::from_xywh(
+                gg.right - inner_pad - TOGGLE_W,
+                out.topmost_row.center_y() - TOGGLE_H * 0.5,
+                TOGGLE_W,
+                TOGGLE_H,
+            );
+            y += gen_h + group_gap;
+
+            // 2. Smart Auto-Hide
+            let ah_h = 204.0;
+            let ag = RectF::from_xywh(left_x, y, left_w, ah_h);
+            out.autohide_group = Some(ag);
+            out.autohide_row = RectF::from_xywh(ag.left, ag.top, ag.width(), 56.0);
+            out.autohide_toggle = RectF::from_xywh(
+                ag.right - inner_pad - TOGGLE_W,
+                out.autohide_row.center_y() - TOGGLE_H * 0.5,
+                TOGGLE_W,
+                TOGGLE_H,
+            );
+            let bar = RectF::from_xywh(
+                ag.left + inner_pad,
+                out.autohide_row.bottom + 8.0,
+                ag.width() - inner_pad * 2.0,
+                32.0,
+            );
+            out.autohide_presets_bar = bar;
+            let seg_w = (bar.width() - 6.0) / AUTO_HIDE_PRESETS.len() as f32;
+            for (i, mins) in AUTO_HIDE_PRESETS.iter().enumerate() {
+                out.autohide_presets[i] = (
+                    *mins,
+                    RectF::from_xywh(bar.left + 3.0 + i as f32 * seg_w, bar.top + 3.0, seg_w, bar.height() - 6.0),
+                );
+            }
+            let step_cy = bar.bottom + 28.0;
+            let plus = RectF::from_xywh(
+                ag.right - inner_pad - STEPPER_BTN_SIZE,
+                step_cy - STEPPER_BTN_SIZE * 0.5,
+                STEPPER_BTN_SIZE,
+                STEPPER_BTN_SIZE,
+            );
+            let val = RectF::from_xywh(plus.left - STEPPER_VAL_W, plus.top, STEPPER_VAL_W, STEPPER_BTN_SIZE);
+            let minus = RectF::from_xywh(val.left - STEPPER_BTN_SIZE, plus.top, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
+            out.autohide_minus = minus;
+            out.autohide_value = val;
+            out.autohide_plus = plus;
+            out.autohide_desc = RectF::new(
+                ag.left + inner_pad,
+                step_cy + 22.0,
+                ag.right - inner_pad,
+                ag.bottom - 10.0,
+            );
+            y += ah_h;
+        }
+        StudioSection::DataAbout => {
+            // 1. Data folder
+            let data_h = 92.0;
+            let dg = RectF::from_xywh(left_x, y, left_w, data_h);
+            out.data_group = Some(dg);
+            let btn_w = 104.0;
+            out.open_folder_btn = RectF::from_xywh(
+                dg.right - inner_pad - btn_w,
+                dg.top + 46.0,
+                btn_w,
+                30.0,
+            );
+            out.data_path_rect = RectF::new(
+                dg.left + inner_pad,
+                dg.top + 44.0,
+                (out.open_folder_btn.left - 10.0).max(dg.left + inner_pad + 40.0),
+                dg.top + 78.0,
+            );
+            y += data_h + group_gap;
+
+            // 2. Keyboard shortcuts (5 rows)
+            let row_h = 34.0;
+            let sc_h = 34.0 + row_h * 5.0;
+            let scg = RectF::from_xywh(left_x, y, left_w, sc_h);
+            out.shortcuts_group = Some(scg);
+            for (i, slot) in out.shortcut_rows.iter_mut().enumerate() {
+                *slot = RectF::from_xywh(
+                    scg.left + inner_pad,
+                    scg.top + 30.0 + i as f32 * row_h,
+                    scg.width() - inner_pad * 2.0,
+                    row_h,
+                );
+            }
+            y += sc_h + group_gap;
+
+            // 3. About card with Logo B
+            let ab_h = 106.0;
+            let abg = RectF::from_xywh(left_x, y, left_w, ab_h);
+            out.about_group = Some(abg);
+            let logo_sz = 56.0;
+            out.about_logo_rect = RectF::from_xywh(
+                abg.left + inner_pad,
+                abg.center_y() - logo_sz * 0.5,
+                logo_sz,
+                logo_sz,
+            );
+            let tx = out.about_logo_rect.right + 14.0;
+            let tr = abg.right - inner_pad;
+            out.about_title_rect = RectF::new(tx, abg.top + 22.0, tr, abg.top + 46.0);
+            out.about_version_rect = RectF::new(tx, abg.top + 46.0, tr, abg.top + 66.0);
+            out.about_desc_rect = RectF::new(tx, abg.top + 66.0, tr, abg.bottom - 14.0);
+            y += ab_h;
+        }
+    }
+
+    (y - start_y) + 28.0
+}
+
+/// Maps a client DIP `y` coordinate on a vertical opacity slider track to `MIN_OPACITY..=255`.
+/// Top of track = `255` (opaque), bottom = `MIN_OPACITY`.
+pub fn opacity_from_vertical_slider(y_dip: f32, track: RectF) -> u8 {
+    let h = track.height();
+    if h <= 0.0 || !y_dip.is_finite() {
+        return u8::MAX;
+    }
+    let ratio = ((track.bottom - y_dip) / h).clamp(0.0, 1.0);
+    rinotes_core::settings::opacity_from_ratio(ratio)
+}
+
+fn hit_test_shell(shell: &WorkspaceShellLayout, x: f32, y: f32) -> ManagerHit {
+    if let Some(sb) = &shell.sidebar {
+        if sb.search_clear_btn.is_some_and(|r| r.contains(x, y)) {
+            return ManagerHit::ClearSearch;
+        }
+        if sb.search_box_rect.contains(x, y) {
+            return ManagerHit::SearchBox;
+        }
+        for (filter, rect, _) in &sb.filter_rows {
+            if rect.contains(x, y) {
+                return ManagerHit::SelectFilter(*filter);
+            }
+        }
+        for (sec, rect) in &sb.studio_rows {
+            if rect.contains(x, y) {
+                return ManagerHit::SelectStudioSection(*sec);
+            }
+        }
+    }
+
+    if shell.sidebar_toggle_btn.width() > 0.0 && shell.sidebar_toggle_btn.contains(x, y) {
+        return ManagerHit::ToggleSidebar;
+    }
+    if shell.new_note_btn.is_some_and(|r| r.contains(x, y)) {
+        return ManagerHit::NewNote;
+    }
+    if shell.toggle_all_btn.is_some_and(|r| r.contains(x, y)) {
+        return ManagerHit::ToggleAllNotes;
+    }
+    if shell.settings_btn.is_some_and(|r| r.contains(x, y)) {
+        return ManagerHit::OpenSettings;
+    }
+    if shell.back_btn.is_some_and(|r| r.contains(x, y)) {
+        return ManagerHit::BackToNotes;
+    }
+    ManagerHit::None
 }
 
 pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
-    if layout.new_note_btn.contains(x, y) {
-        return ManagerHit::NewNote;
+    let shell_hit = hit_test_shell(&layout.shell, x, y);
+    if shell_hit != ManagerHit::None {
+        return shell_hit;
     }
-    if layout.settings_btn.contains(x, y) {
-        return ManagerHit::OpenSettings;
+    if layout.compact_search_clear.is_some_and(|r| r.contains(x, y)) {
+        return ManagerHit::ClearSearch;
     }
-    if let Some(clear) = layout.search_clear_btn
-        && clear.contains(x, y)
-    {
-        return ManagerHit::SearchClear;
-    }
-    if layout.search_box_rect.contains(x, y) {
+    if layout.compact_search_box.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::SearchBox;
     }
-
-    for (filter, rect, _) in &layout.filter_chips {
-        if rect.contains(x, y) {
-            return ManagerHit::FilterChip(*filter);
+    if let Some(chips) = &layout.compact_filter_chips {
+        for (f, rect, _) in chips {
+            if rect.contains(x, y) {
+                return ManagerHit::SelectFilter(*f);
+            }
         }
     }
-    if layout.toggle_all_btn.contains(x, y) {
-        return ManagerHit::ToggleAllVisibility;
-    }
-
-    if let Some(thumb) = layout.scrollbar_thumb
-        && thumb.contains(x, y)
-    {
+    if layout.scrollbar_thumb.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::ScrollbarThumb;
     }
-    if let Some(track) = layout.scrollbar_track
-        && track.contains(x, y)
-    {
+    if layout.scrollbar_track.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::ScrollbarTrack;
     }
-
     if layout.viewport_rect.contains(x, y) {
+        if layout.empty_cta_btn.is_some_and(|r| r.contains(x, y)) {
+            return ManagerHit::EmptyStateAction;
+        }
         for card in layout.cards.iter().rev() {
             if !card.rect.contains(x, y) {
                 continue;
@@ -839,90 +1548,110 @@ pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
             if card.more_btn.contains(x, y) {
                 return ManagerHit::CardMore(card.note_id.clone());
             }
-            if card.color_btn.contains(x, y) {
-                return ManagerHit::CardColor(card.note_id.clone());
-            }
             if card.toggle_vis_btn.contains(x, y) {
                 return ManagerHit::CardToggleVisibility(card.note_id.clone());
+            }
+            if card.color_btn.contains(x, y) {
+                return ManagerHit::CardColor(card.note_id.clone());
             }
             return ManagerHit::CardBody(card.note_id.clone());
         }
     }
-
     ManagerHit::None
 }
 
-pub fn hit_test_settings(layout: &SettingsViewLayout, x: f32, y: f32) -> ManagerHit {
-    if layout.back_btn.contains(x, y) {
-        return ManagerHit::BackToNotes;
+pub fn hit_test_studio(layout: &StudioViewLayout, x: f32, y: f32) -> ManagerHit {
+    let shell_hit = hit_test_shell(&layout.shell, x, y);
+    if shell_hit != ManagerHit::None {
+        return shell_hit;
     }
-    if let Some(thumb) = layout.scrollbar_thumb
-        && thumb.contains(x, y)
-    {
+    if let Some(segs) = &layout.compact_segments {
+        for (sec, rect) in segs {
+            if rect.contains(x, y) {
+                return ManagerHit::SelectStudioSection(*sec);
+            }
+        }
+    }
+    if layout.scrollbar_thumb.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::ScrollbarThumb;
     }
-    if let Some(track) = layout.scrollbar_track
-        && track.contains(x, y)
-    {
+    if layout.scrollbar_track.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::ScrollbarTrack;
     }
-
     if !layout.viewport_rect.contains(x, y) {
         return ManagerHit::None;
     }
 
-    if layout.startup_toggle_rect.contains(x, y) {
-        return ManagerHit::SettingStartupToggle;
-    }
-    if layout.autohide_toggle_rect.contains(x, y) {
-        return ManagerHit::SettingAutoHideToggle;
-    }
-    for (mins, rect) in &layout.autohide_preset_btns {
-        if rect.contains(x, y) {
-            return ManagerHit::SettingAutoHidePreset(*mins);
+    match layout.section {
+        StudioSection::Appearance => {
+            for (mode, rect) in &layout.appearance_cards {
+                if rect.contains(x, y) {
+                    return ManagerHit::SettingAppearance(*mode);
+                }
+            }
+            for (theme_id, rect) in &layout.theme_swatches {
+                if rect.contains(x, y) {
+                    return ManagerHit::SettingTheme(theme_id.clone());
+                }
+            }
+            for (style, rect) in &layout.border_segments {
+                if rect.contains(x, y) {
+                    return ManagerHit::SettingBorderStyle(*style);
+                }
+            }
+            if layout.opacity_slider_track.contains(x, y) {
+                return ManagerHit::SettingOpacitySlider;
+            }
+            if layout.opacity_apply_all_btn.contains(x, y) {
+                return ManagerHit::SettingApplyOpacityAll;
+            }
+            for (idx, rect) in &layout.size_presets {
+                if rect.contains(x, y) {
+                    return ManagerHit::SettingSizePreset(*idx);
+                }
+            }
+            if layout.width_minus.contains(x, y) {
+                return ManagerHit::SettingWidthMinus;
+            }
+            if layout.width_plus.contains(x, y) {
+                return ManagerHit::SettingWidthPlus;
+            }
+            if layout.height_minus.contains(x, y) {
+                return ManagerHit::SettingHeightMinus;
+            }
+            if layout.height_plus.contains(x, y) {
+                return ManagerHit::SettingHeightPlus;
+            }
+        }
+        StudioSection::Behavior => {
+            if layout.startup_row.contains(x, y) || layout.startup_toggle.contains(x, y) {
+                return ManagerHit::SettingStartupToggle;
+            }
+            if layout.topmost_row.contains(x, y) || layout.topmost_toggle.contains(x, y) {
+                return ManagerHit::SettingTopmostToggle;
+            }
+            if layout.autohide_row.contains(x, y) || layout.autohide_toggle.contains(x, y) {
+                return ManagerHit::SettingAutoHideToggle;
+            }
+            for (mins, rect) in &layout.autohide_presets {
+                if rect.contains(x, y) {
+                    return ManagerHit::SettingAutoHidePreset(*mins);
+                }
+            }
+            if layout.autohide_minus.contains(x, y) {
+                return ManagerHit::SettingAutoHideMinus;
+            }
+            if layout.autohide_plus.contains(x, y) {
+                return ManagerHit::SettingAutoHidePlus;
+            }
+        }
+        StudioSection::DataAbout => {
+            if layout.open_folder_btn.contains(x, y) {
+                return ManagerHit::OpenDataFolder;
+            }
         }
     }
-    if layout.autohide_minus_btn.contains(x, y) {
-        return ManagerHit::SettingAutoHideMinus;
-    }
-    if layout.autohide_plus_btn.contains(x, y) {
-        return ManagerHit::SettingAutoHidePlus;
-    }
-    if layout.always_on_top_toggle_rect.contains(x, y) {
-        return ManagerHit::SettingAlwaysOnTopToggle;
-    }
-    if layout.width_minus_btn.contains(x, y) {
-        return ManagerHit::SettingWidthMinus;
-    }
-    if layout.width_plus_btn.contains(x, y) {
-        return ManagerHit::SettingWidthPlus;
-    }
-    if layout.height_minus_btn.contains(x, y) {
-        return ManagerHit::SettingHeightMinus;
-    }
-    if layout.height_plus_btn.contains(x, y) {
-        return ManagerHit::SettingHeightPlus;
-    }
-    for (theme_id, rect) in &layout.theme_swatches {
-        if rect.contains(x, y) {
-            return ManagerHit::SettingTheme(theme_id.clone());
-        }
-    }
-    if layout.opacity_slider_track.contains(x, y) {
-        return ManagerHit::SettingOpacitySlider;
-    }
-
     ManagerHit::None
-}
-
-/// Maps a DIP vertical coordinate inside `track` to `MIN_OPACITY..=255` (top = opaque, bottom = min).
-pub fn opacity_from_vertical_slider(y_dip: f32, track: RectF) -> u8 {
-    let h = track.height();
-    if h <= 0.0 {
-        return u8::MAX;
-    }
-    let ratio = (track.bottom - y_dip) / h;
-    rinotes_core::settings::opacity_from_ratio(ratio)
 }
 
 #[cfg(test)]
@@ -931,430 +1660,150 @@ mod tests {
 
     use super::*;
 
-    fn make_note(id: &str, content: &str, visibility: Visibility, theme: &str) -> Note {
+    fn sample_note(id: &str, content: &str, vis: Visibility) -> Note {
         Note {
             id: id.to_string(),
             content: content.to_string(),
-            created_at: 1,
-            updated_at: 1_000,
+            created_at: 100,
+            updated_at: 100,
             rect: NoteRect {
-                x: 0,
-                y: 0,
+                x: 10,
+                y: 10,
                 width: 280,
                 height: 260,
             },
-            visibility,
-            was_rolled_up: matches!(visibility, Visibility::RolledUp),
+            visibility: vis,
+            was_rolled_up: false,
             always_on_top: true,
-            style: NoteStyle {
-                theme: theme.to_string(),
-                ..NoteStyle::default()
-            },
+            style: NoteStyle::default(),
             kind: NoteKind::PlainText,
             checklist: Vec::new(),
         }
     }
 
     #[test]
-    fn sticky_notes_single_column_layout_and_filter_chips_fit_at_340x500() {
+    fn responsive_columns_and_sidebar_adapt_from_narrow_to_maximized() {
         let notes = vec![
-            make_note("n1", "Ghi chú một", Visibility::Expanded, "pastel_yellow"),
-            make_note(
-                "n2",
-                "Ghi chú hai\nDòng mô tả dài để tăng chiều cao thẻ ghi chú.\nDòng ba.\nDòng bốn.",
-                Visibility::RolledUp,
-                "pastel_blue",
-            ),
-            make_note("n3", "Ghi chú ba", Visibility::Hidden, "pastel_mint"),
-            make_note("n4", "Ghi chú bốn", Visibility::Bubble, "pastel_pink"),
+            sample_note("1", "Một\nDòng phụ", Visibility::Expanded),
+            sample_note("2", "Hai\nNội dung dài hơn chút", Visibility::Bubble),
+            sample_note("3", "Ba", Visibility::Hidden),
+            sample_note("4", "Bốn", Visibility::Expanded),
         ];
 
-        let layout = compute_notes_view(
-            340.0,
-            500.0,
-            &notes,
-            VisibilityFilter::All,
-            true,
-            0.0,
-            true,
-        );
-        assert_eq!(layout.cards.len(), 4);
-        assert_eq!(filter_counts(&notes), [4, 1, 2, 1]);
-        assert!(layout.any_visible_notes);
-        assert!(VisibilityFilter::RolledUp.matches(Visibility::Bubble));
-        assert!(VisibilityFilter::RolledUp.matches(Visibility::RolledUp));
-        assert!(!VisibilityFilter::Expanded.matches(Visibility::Bubble));
-        assert!(!VisibilityFilter::Hidden.matches(Visibility::Bubble));
+        let narrow = compute_notes_view(420.0, 560.0, &notes, VisibilityFilter::All, false, 0.0, true, None);
+        assert!(!narrow.shell.sidebar_visible);
+        assert_eq!(narrow.columns, 1);
+        assert!(narrow.compact_search_box.is_some());
+        assert!(narrow.compact_filter_chips.is_some());
+        assert!(narrow.shell.settings_btn.is_some());
 
-        let hidden_only = vec![make_note("h1", "Ẩn", Visibility::Hidden, "pastel_white")];
-        let hidden_layout = compute_notes_view(
-            340.0,
-            500.0,
-            &hidden_only,
-            VisibilityFilter::All,
-            false,
-            0.0,
-            false,
-        );
-        assert!(!hidden_layout.any_visible_notes);
-        let filtered_with_global_visible = compute_notes_view(
-            340.0,
-            500.0,
-            &hidden_only,
-            VisibilityFilter::All,
-            true,
-            0.0,
-            true,
-        );
-        assert!(filtered_with_global_visible.any_visible_notes);
+        let medium = compute_notes_view(920.0, 640.0, &notes, VisibilityFilter::All, false, 0.0, true, None);
+        assert!(medium.shell.sidebar_visible);
+        assert_eq!(medium.columns, 2);
+        assert!(medium.compact_search_box.is_none());
+        assert!(medium.shell.settings_btn.is_none());
 
-        // Ensure "Bong bóng" and all chips still fit cleanly at 340 DIP even with 3-digit counts.
-        let many_notes: Vec<Note> = (0..120)
-            .map(|i| {
-                let vis = match i % 3 {
-                    0 => Visibility::Expanded,
-                    1 => Visibility::Bubble,
-                    _ => Visibility::Hidden,
-                };
-                make_note(&format!("m{i}"), "Note", vis, "pastel_yellow")
-            })
-            .collect();
-        let many_layout = compute_notes_view(
-            340.0,
-            500.0,
-            &many_notes,
-            VisibilityFilter::All,
-            false,
-            0.0,
-            true,
-        );
-        for (i, (filter, rect, _)) in many_layout.filter_chips.iter().enumerate() {
-            assert!(
-                rect.width() >= 36.0,
-                "chip {filter:?} too narrow with 3-digit counts: {rect:?}"
-            );
-            assert!(rect.right <= many_layout.toggle_all_btn.left);
-            if i + 1 < many_layout.filter_chips.len() {
-                assert!(rect.right <= many_layout.filter_chips[i + 1].1.left);
-            }
-        }
+        let wide = compute_notes_view(1440.0, 900.0, &notes, VisibilityFilter::All, false, 0.0, true, None);
+        assert!(wide.shell.sidebar_visible);
+        assert_eq!(wide.columns, 3);
+        let max_card_r = wide.cards.iter().map(|c| c.rect.right).fold(0.0_f32, f32::max);
+        assert!(max_card_r <= wide.shell.main_rect.right);
 
-        // Header elements fit without overlap.
-        assert!(layout.new_note_btn.right < layout.logo_rect.left);
-        assert!(layout.logo_rect.right < layout.brand_rect.left);
-        assert!(layout.brand_rect.right < layout.settings_btn.left);
-        assert!(layout.search_clear_btn.is_some());
-
-        // All 4 filter chips + single toggle-all eye button have positive width and never overlap.
-        for (i, (filter, rect, _)) in layout.filter_chips.iter().enumerate() {
-            assert!(rect.width() >= 36.0, "chip {filter:?} too narrow: {rect:?}");
-            assert!(
-                rect.right <= layout.toggle_all_btn.left,
-                "chip {filter:?} overlaps toggle_all_btn"
-            );
-            if i + 1 < layout.filter_chips.len() {
-                assert!(
-                    rect.right <= layout.filter_chips[i + 1].1.left,
-                    "chip {filter:?} overlaps next chip"
-                );
-            }
-        }
-        assert!((layout.toggle_all_btn.width() - 28.0).abs() < 0.01);
-        assert!((layout.toggle_all_btn.height() - 26.0).abs() < 0.01);
-        assert_eq!(
-            hit_test_notes(
-                &layout,
-                layout.toggle_all_btn.center_x(),
-                layout.toggle_all_btn.center_y()
-            ),
-            ManagerHit::ToggleAllVisibility
-        );
-
-        // Single-column stacking from top to bottom.
-        for pair in layout.cards.windows(2) {
-            assert!((pair[0].rect.left - pair[1].rect.left).abs() < 0.01);
-            assert!((pair[0].rect.width() - pair[1].rect.width()).abs() < 0.01);
-            assert!((pair[1].rect.top - (pair[0].rect.bottom + CARD_GAP_DIP)).abs() < 0.01);
-        }
-        assert!(layout.cards[1].rect.height() > layout.cards[0].rect.height());
-        assert!((layout.viewport_rect.bottom - 500.0).abs() < 0.01);
+        // Forced collapse override works on wide window, ignored below force-hide breakpoint.
+        assert!(!resolve_sidebar_visible(920.0, Some(false)));
+        assert!(!resolve_sidebar_visible(500.0, Some(true)));
+        assert!(resolve_sidebar_visible(600.0, Some(true)));
     }
 
     #[test]
-    fn card_hit_test_prioritizes_more_button_and_clips_to_viewport() {
-        let notes: Vec<Note> = (0..10)
-            .map(|i| {
-                make_note(
-                    &format!("n{i}"),
-                    &format!("Note {i}\nBody line one\nBody line two"),
-                    Visibility::Expanded,
-                    "pastel_yellow",
-                )
-            })
-            .collect();
-
-        let scrolled = compute_notes_view(
-            380.0,
-            420.0,
-            &notes,
-            VisibilityFilter::All,
-            true,
-            9999.0,
-            true,
-        );
-        assert!(scrolled.max_scroll > 0.0);
-        assert!((scrolled.scroll_y - scrolled.max_scroll).abs() < 0.001);
-        assert!(scrolled.scrollbar_track.is_some());
-        assert!(scrolled.scrollbar_thumb.is_some());
-
-        // Scrolled-off top card must not intercept header or search hits.
-        assert!(scrolled.cards[0].rect.top < scrolled.viewport_rect.top);
+    fn studio_view_splits_preview_when_wide_and_hits_all_controls() {
+        let wide_app = compute_studio_view(920.0, 640.0, StudioSection::Appearance, 0.0, None, false, [3, 2, 1, 0]);
+        assert!(wide_app.split_preview);
+        assert!(wide_app.preview_panel.is_some());
+        let (mode, light_r) = wide_app.appearance_cards[0];
+        assert_eq!(mode, AppearanceMode::Light);
         assert_eq!(
-            hit_test_notes(
-                &scrolled,
-                scrolled.new_note_btn.center_x(),
-                scrolled.new_note_btn.center_y()
+            hit_test_studio(&wide_app, light_r.center_x(), light_r.center_y()),
+            ManagerHit::SettingAppearance(AppearanceMode::Light)
+        );
+        assert_eq!(
+            hit_test_studio(
+                &wide_app,
+                wide_app.opacity_apply_all_btn.center_x(),
+                wide_app.opacity_apply_all_btn.center_y()
             ),
-            ManagerHit::NewNote
+            ManagerHit::SettingApplyOpacityAll
         );
         assert_eq!(
-            hit_test_notes(
-                &scrolled,
-                scrolled.settings_btn.center_x(),
-                scrolled.settings_btn.center_y()
-            ),
-            ManagerHit::OpenSettings
-        );
-        let clear = scrolled.search_clear_btn.expect("clear button visible");
-        assert_eq!(
-            hit_test_notes(&scrolled, clear.center_x(), clear.center_y()),
-            ManagerHit::SearchClear
-        );
-        assert_eq!(
-            hit_test_notes(
-                &scrolled,
-                scrolled.search_edit_rect.center_x(),
-                scrolled.search_edit_rect.center_y()
-            ),
-            ManagerHit::SearchBox
-        );
-
-        let visible = scrolled
-            .cards
-            .iter()
-            .find(|c| {
-                c.rect.top >= scrolled.viewport_rect.top
-                    && c.rect.bottom <= scrolled.viewport_rect.bottom
-            })
-            .expect("at least one fully visible card");
-        assert_eq!(
-            hit_test_notes(&scrolled, visible.more_btn.center_x(), visible.more_btn.center_y()),
-            ManagerHit::CardMore(visible.note_id.clone())
-        );
-        assert_eq!(
-            hit_test_notes(
-                &scrolled,
-                visible.color_btn.center_x(),
-                visible.color_btn.center_y()
-            ),
-            ManagerHit::CardColor(visible.note_id.clone())
-        );
-        assert_eq!(
-            hit_test_notes(
-                &scrolled,
-                visible.toggle_vis_btn.center_x(),
-                visible.toggle_vis_btn.center_y()
-            ),
-            ManagerHit::CardToggleVisibility(visible.note_id.clone())
-        );
-        assert_eq!(
-            hit_test_notes(&scrolled, visible.rect.center_x(), visible.rect.center_y()),
-            ManagerHit::CardBody(visible.note_id.clone())
-        );
-
-        let content_bottom = visible.rect.bottom - CARD_FOOTER_HEIGHT_DIP - 4.0;
-        assert!(content_bottom < visible.color_btn.top);
-        assert!(content_bottom < visible.toggle_vis_btn.top);
-        assert!(visible.color_btn.right <= visible.toggle_vis_btn.left);
-        assert_eq!(visible.color_btn.width(), 26.0);
-        assert_eq!(visible.toggle_vis_btn.width(), 26.0);
-
-        // NaN / infinite scroll resets to 0.
-        let nan_layout = compute_notes_view(
-            380.0,
-            420.0,
-            &notes,
-            VisibilityFilter::All,
-            false,
-            f32::NAN,
-            true,
-        );
-        assert_eq!(nan_layout.scroll_y, 0.0);
-    }
-
-    #[test]
-    fn settings_view_scrolls_and_hits_startup_autohide_presets_steppers_swatches() {
-        let top = compute_settings_view(340.0, 500.0, 0.0);
-        assert!(top.max_scroll > 0.0, "settings must scroll at 340x500");
-        assert!(top.scrollbar_track.is_some());
-        assert!(top.scrollbar_thumb.is_some());
-
-        assert_eq!(
-            hit_test_settings(&top, top.back_btn.center_x(), top.back_btn.center_y()),
-            ManagerHit::BackToNotes
-        );
-        assert_eq!(
-            hit_test_settings(
-                &top,
-                top.startup_toggle_rect.center_x(),
-                top.startup_toggle_rect.center_y()
-            ),
-            ManagerHit::SettingStartupToggle
-        );
-        assert_eq!(
-            hit_test_settings(
-                &top,
-                top.autohide_toggle_rect.center_x(),
-                top.autohide_toggle_rect.center_y()
-            ),
-            ManagerHit::SettingAutoHideToggle
-        );
-        for (mins, rect) in &top.autohide_preset_btns {
-            assert_eq!(
-                hit_test_settings(&top, rect.center_x(), rect.center_y()),
-                ManagerHit::SettingAutoHidePreset(*mins)
-            );
-        }
-        assert_eq!(
-            hit_test_settings(
-                &top,
-                top.autohide_minus_btn.center_x(),
-                top.autohide_minus_btn.center_y()
-            ),
-            ManagerHit::SettingAutoHideMinus
-        );
-        assert_eq!(
-            hit_test_settings(
-                &top,
-                top.autohide_plus_btn.center_x(),
-                top.autohide_plus_btn.center_y()
-            ),
-            ManagerHit::SettingAutoHidePlus
-        );
-
-        // Scroll to bottom so defaults card controls are cleanly inside viewport.
-        let bottom = compute_settings_view(340.0, 500.0, 9999.0);
-        assert!((bottom.scroll_y - bottom.max_scroll).abs() < 0.001);
-        assert!(bottom.storage_card_rect.bottom <= bottom.viewport_rect.bottom);
-        assert_eq!(
-            hit_test_settings(
-                &bottom,
-                bottom.always_on_top_toggle_rect.center_x(),
-                bottom.always_on_top_toggle_rect.center_y()
-            ),
-            ManagerHit::SettingAlwaysOnTopToggle
-        );
-        assert_eq!(
-            hit_test_settings(
-                &bottom,
-                bottom.width_minus_btn.center_x(),
-                bottom.width_minus_btn.center_y()
-            ),
-            ManagerHit::SettingWidthMinus
-        );
-        assert_eq!(
-            hit_test_settings(
-                &bottom,
-                bottom.width_plus_btn.center_x(),
-                bottom.width_plus_btn.center_y()
-            ),
-            ManagerHit::SettingWidthPlus
-        );
-        assert_eq!(
-            hit_test_settings(
-                &bottom,
-                bottom.height_minus_btn.center_x(),
-                bottom.height_minus_btn.center_y()
-            ),
-            ManagerHit::SettingHeightMinus
-        );
-        assert_eq!(
-            hit_test_settings(
-                &bottom,
-                bottom.height_plus_btn.center_x(),
-                bottom.height_plus_btn.center_y()
-            ),
-            ManagerHit::SettingHeightPlus
-        );
-        for (theme_id, rect) in &bottom.theme_swatches {
-            assert_eq!(
-                hit_test_settings(&bottom, rect.center_x(), rect.center_y()),
-                ManagerHit::SettingTheme(theme_id.clone())
-            );
-        }
-        assert_eq!(
-            hit_test_settings(
-                &bottom,
-                bottom.opacity_slider_track.center_x(),
-                bottom.opacity_slider_track.center_y()
+            hit_test_studio(
+                &wide_app,
+                wide_app.opacity_slider_track.center_x(),
+                wide_app.opacity_slider_track.center_y()
             ),
             ManagerHit::SettingOpacitySlider
         );
         assert_eq!(
-            opacity_from_vertical_slider(
-                bottom.opacity_slider_track.top,
-                bottom.opacity_slider_track
+            hit_test_studio(
+                &wide_app,
+                wide_app.border_segments[1].1.center_x(),
+                wide_app.border_segments[1].1.center_y()
             ),
-            u8::MAX
-        );
-        assert_eq!(
-            opacity_from_vertical_slider(
-                bottom.opacity_slider_track.bottom,
-                bottom.opacity_slider_track
-            ),
-            rinotes_core::settings::MIN_OPACITY
+            ManagerHit::SettingBorderStyle(NoteBorderStyle::Classic)
         );
 
-        // Scrolled-off startup toggle sits above viewport and must not intercept header clicks.
-        assert!(bottom.startup_toggle_rect.bottom < bottom.viewport_rect.top);
+        let narrow_app = compute_studio_view(420.0, 560.0, StudioSection::Appearance, 0.0, None, false, [3, 2, 1, 0]);
+        assert!(!narrow_app.split_preview);
+        assert!(narrow_app.compact_segment_bar.is_some());
+        assert!(narrow_app.preview_panel.is_some());
+
+        let behavior = compute_studio_view(920.0, 640.0, StudioSection::Behavior, 0.0, None, false, [3, 2, 1, 0]);
         assert_eq!(
-            hit_test_settings(
-                &bottom,
-                bottom.startup_toggle_rect.center_x(),
-                bottom.startup_toggle_rect.center_y()
-            ),
-            ManagerHit::None
+            hit_test_studio(&behavior, behavior.startup_toggle.center_x(), behavior.startup_toggle.center_y()),
+            ManagerHit::SettingStartupToggle
+        );
+        assert_eq!(
+            hit_test_studio(&behavior, behavior.autohide_presets[2].1.center_x(), behavior.autohide_presets[2].1.center_y()),
+            ManagerHit::SettingAutoHidePreset(30)
+        );
+
+        let data = compute_studio_view(920.0, 640.0, StudioSection::DataAbout, 0.0, None, false, [3, 2, 1, 0]);
+        assert_eq!(
+            hit_test_studio(&data, data.open_folder_btn.center_x(), data.open_folder_btn.center_y()),
+            ManagerHit::OpenDataFolder
+        );
+    }
+
+    #[test]
+    fn notes_hit_test_resolves_card_actions_and_empty_cta() {
+        let notes = vec![sample_note("a", "Tiêu đề\nNội dung", Visibility::Expanded)];
+        let layout = compute_notes_view(920.0, 640.0, &notes, VisibilityFilter::All, false, 0.0, true, None);
+        let card = &layout.cards[0];
+        assert_eq!(
+            hit_test_notes(&layout, card.more_btn.center_x(), card.more_btn.center_y()),
+            ManagerHit::CardMore("a".into())
+        );
+        assert_eq!(
+            hit_test_notes(&layout, card.color_btn.center_x(), card.color_btn.center_y()),
+            ManagerHit::CardColor("a".into())
+        );
+        assert_eq!(
+            hit_test_notes(&layout, card.toggle_vis_btn.center_x(), card.toggle_vis_btn.center_y()),
+            ManagerHit::CardToggleVisibility("a".into())
+        );
+
+        let empty = compute_notes_view(920.0, 640.0, &[], VisibilityFilter::All, false, 0.0, false, None);
+        let cta = empty.empty_cta_btn.expect("empty CTA button");
+        assert_eq!(
+            hit_test_notes(&empty, cta.center_x(), cta.center_y()),
+            ManagerHit::EmptyStateAction
         );
     }
 
     #[test]
     fn format_note_timestamp_formats_vietnamese_relative_times() {
-        let now = 10_000_000;
-        assert_eq!(format_note_timestamp(now + 120, now), "Vừa xong");
-        assert_eq!(format_note_timestamp(now, now), "Vừa xong");
-        assert_eq!(format_note_timestamp(now - 59, now), "Vừa xong");
-        assert_eq!(format_note_timestamp(now - 60, now), "1 phút trước");
-        assert_eq!(format_note_timestamp(now - 3599, now), "59 phút trước");
-        assert_eq!(format_note_timestamp(now - 3600, now), "1 giờ trước");
-        assert_eq!(format_note_timestamp(now - 86_399, now), "23 giờ trước");
-        assert_eq!(format_note_timestamp(now - 86_400, now), "1 ngày trước");
-        assert_eq!(format_note_timestamp(now - 5 * 86_400, now), "5 ngày trước");
-    }
-
-    #[test]
-    fn vietnamese_preview_extraction_never_slices_mid_char() {
-        let long_vn = "Tiêu đề tiếng Việt có đầy đủ dấu\n".to_string()
-            + &"Ghi chú tiếng Việt kiểm thử cắt chuỗi an toàn ở ranh giới ký tự đêệổữăấ ".repeat(6);
-        let (title, preview, is_empty) = extract_title_and_preview(&long_vn);
-        assert!(!is_empty);
-        assert_eq!(title, "Tiêu đề tiếng Việt có đầy đủ dấu");
-        assert!(preview.ends_with('…'));
-        assert!(preview.chars().count() <= PREVIEW_MAX_CHARS + 1);
-        assert!(preview.contains("tiếng Việt"));
-
-        let (empty_title, empty_preview, empty_flag) = extract_title_and_preview("   \n\t\n  ");
-        assert!(empty_flag);
-        assert!(empty_title.is_empty());
-        assert!(empty_preview.is_empty());
+        assert_eq!(format_note_timestamp(1000, 1000), "Vừa xong");
+        assert_eq!(format_note_timestamp(1000, 1180), "3 phút trước");
+        assert_eq!(format_note_timestamp(1000, 8200), "2 giờ trước");
+        assert_eq!(format_note_timestamp(1000, 173_800), "2 ngày trước");
     }
 }

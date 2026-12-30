@@ -14,6 +14,38 @@ pub const MIN_AUTO_HIDE_MINUTES: u32 = 1;
 pub const MAX_AUTO_HIDE_MINUTES: u32 = 1440;
 pub const DEFAULT_AUTO_HIDE_MINUTES: u32 = 15;
 pub const AUTO_HIDE_PRESETS: [u32; 4] = [5, 15, 30, 60];
+pub const NOTE_SIZE_PRESETS: [(&str, i32, i32); 3] =
+    [("Nhỏ", 240, 220), ("Vừa", 280, 260), ("Lớn", 340, 320)];
+
+/// Visual appearance preference for the Manager & Customization Studio window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppearanceMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl AppearanceMode {
+    /// Resolves whether the UI should render using the dark palette given the OS preference.
+    pub const fn resolve_dark(self, system_is_dark: bool) -> bool {
+        match self {
+            Self::System => system_is_dark,
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
+/// Border rendering style for floating sticky notes, bubbles, and opacity popovers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteBorderStyle {
+    #[default]
+    SoftMac,
+    Classic,
+}
 
 /// Converts an opacity alpha byte (`0..=255`) into a rounded percentage (`0..=100`).
 pub const fn opacity_to_percent(opacity: u8) -> u8 {
@@ -78,6 +110,10 @@ pub struct AppSettings {
     pub auto_hide_enabled: bool,
     #[serde(default = "default_auto_hide_minutes")]
     pub auto_hide_minutes: u32,
+    #[serde(default)]
+    pub appearance: AppearanceMode,
+    #[serde(default)]
+    pub note_border_style: NoteBorderStyle,
 }
 
 impl Default for AppSettings {
@@ -91,6 +127,8 @@ impl Default for AppSettings {
             launch_on_startup: true,
             auto_hide_enabled: false,
             auto_hide_minutes: DEFAULT_AUTO_HIDE_MINUTES,
+            appearance: AppearanceMode::default(),
+            note_border_style: NoteBorderStyle::default(),
         }
     }
 }
@@ -136,6 +174,8 @@ mod tests {
         assert!(validated.default_always_on_top);
         assert_eq!(validated.default_style.theme, "pastel_yellow");
         assert_eq!(validated.default_style.opacity, 255);
+        assert_eq!(validated.appearance, AppearanceMode::System);
+        assert_eq!(validated.note_border_style, NoteBorderStyle::SoftMac);
     }
 
     #[test]
@@ -166,6 +206,8 @@ mod tests {
         assert!(legacy.launch_on_startup);
         assert!(!legacy.auto_hide_enabled);
         assert_eq!(legacy.auto_hide_minutes, DEFAULT_AUTO_HIDE_MINUTES);
+        assert_eq!(legacy.appearance, AppearanceMode::System);
+        assert_eq!(legacy.note_border_style, NoteBorderStyle::SoftMac);
 
         let too_low: AppSettings = serde_json::from_str(r#"{ "auto_hide_minutes": 0 }"#)
             .expect("parse zero auto_hide_minutes");
@@ -174,6 +216,28 @@ mod tests {
         let too_high: AppSettings = serde_json::from_str(r#"{ "auto_hide_minutes": 9999 }"#)
             .expect("parse huge auto_hide_minutes");
         assert_eq!(too_high.validated().auto_hide_minutes, MAX_AUTO_HIDE_MINUTES);
+    }
+
+    #[test]
+    fn appearance_and_border_style_roundtrip_and_resolve_dark() {
+        assert!(!AppearanceMode::Light.resolve_dark(true));
+        assert!(!AppearanceMode::Light.resolve_dark(false));
+        assert!(AppearanceMode::Dark.resolve_dark(true));
+        assert!(AppearanceMode::Dark.resolve_dark(false));
+        assert!(AppearanceMode::System.resolve_dark(true));
+        assert!(!AppearanceMode::System.resolve_dark(false));
+
+        let settings = AppSettings {
+            appearance: AppearanceMode::Dark,
+            note_border_style: NoteBorderStyle::Classic,
+            ..AppSettings::default()
+        };
+        let encoded = serde_json::to_string(&settings).expect("serialize settings");
+        assert!(encoded.contains("\"dark\""));
+        assert!(encoded.contains("\"classic\""));
+        let decoded: AppSettings = serde_json::from_str(&encoded).expect("deserialize settings");
+        assert_eq!(decoded.appearance, AppearanceMode::Dark);
+        assert_eq!(decoded.note_border_style, NoteBorderStyle::Classic);
     }
 
     #[test]
