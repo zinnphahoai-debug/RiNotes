@@ -1,88 +1,72 @@
-# RiNotes — Tóm tắt Phiên & Bàn giao Tiếp tục (Session Handoff)
+# RiNotes — Bàn giao phiên làm việc (`v0.4.0` → tiếp theo)
 
-**Cập nhật lần cuối:** 2026-12-30  
-**Thư mục dự án:** `k:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes`  
-**GitHub (Public):** `https://github.com/zinnphahoai-debug/RiNotes`  
-**Nhánh hiện tại:** `main` (sạch, đang **đi trước `origin/main` 4 commit v0.2.0** trước khi lưu file này — chưa push v0.2.0 lên GitHub)
+Cập nhật: **2026-12-30**
 
----
+## 1. Trạng thái hiện tại
+- **Repository:** `zinnphahoai-debug/RiNotes` (`/home/antigravity/RiNotes`)
+- **Branch / Commit trước bàn giao:** `main` tại `fabbb24`
+- **Tag & Release mới nhất:** `v0.4.0` — GitHub Actions `Build & Release Windows` (run `52771541025`, `windows-latest`, **3m1s**) đã **PASS**
+  - Trang Release: https://github.com/zinnphahoai-debug/RiNotes/releases/tag/v0.4.0
+  - `RiNotes-Setup.exe`: `1,115,136` bytes (~1.06 MiB)
+  - `rinotes.exe`: `758,784` bytes (~741 KiB)
+- **Kiểm định cục bộ & CI:**
+  - `cargo test -p rinotes-core -p rinotes-winres`: **33/33 PASS** (30 core + 3 winres)
+  - `cargo clippy --target x86_64-pc-windows-msvc -- -D warnings` (toàn workspace): **PASS (0 warning)**
+  - GitHub Actions `windows-latest` (`cargo test --workspace`, `cargo clippy`, `tools/package.ps1`): **PASS**
 
-## 1. Trạng thái hiện tại (v0.2.0 đã cài trực tiếp trên máy)
+## 2. Tóm tắt các mốc đã hoàn thành
+- **`72b8224` (Dọn tồn đọng `v0.2.0` + Opacity slider dọc):**
+  - Hoàn tất batch collapse bubble (`apply_collapse_to_bubble_batch`), hỗ trợ `RolledUp` cũ, flush an toàn khi `WM_QUERYENDSESSION`/`WM_ENDSESSION`, tách crate dùng chung `crates/winres`.
+  - Thêm thanh dọc chỉnh độ trong suốt kiểu âm lượng điện thoại (`crates/ui/src/opacity_popup.rs`).
+- **`0a79397` (`v0.3.0` CI/CD Release):**
+  - Thêm `.github/workflows/release.yml` tự build/test/clippy/đóng gói trên `windows-latest` và tự phát hành GitHub Release khi đẩy tag `v*`.
+- **`fabbb24` (`v0.4.0` Đại tu UX/UI macOS & Logo B):**
+  - **Logo B (macOS Squircle):** Thay mới `crates/app/assets/rinotes.ico` (6 độ phân giải `16/24/32/48/64/256`, resize premultiplied khử viền), `crates/ui/assets/rinotes_logo_64.bgra` và icon fallback trong `crates/platform/src/tray.rs`.
+  - **Core & Platform:** Thêm `AppearanceMode` (`System`/`Light`/`Dark`), `NoteBorderStyle` (`SoftMac`/`Classic`), `NOTE_SIZE_PRESETS` trong `crates/core/src/settings.rs`; thêm `NoteCollection::apply_opacity_to_all` trong `crates/core/src/store.rs`; thêm `crates/platform/src/appearance.rs` đọc `AppsUseLightTheme` từ registry Windows.
+  - **Cửa sổ Quản lý & Studio (Direct2D + DirectWrite):** Viết lại `crates/ui/src/mgr_layout.rs`, `mgr_paint.rs`, `mgr_win.rs`:
+    - Mở khóa co giãn & phóng to (`WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN`, mặc định `920×640 DIP`, tối thiểu `420×560 DIP`).
+    - Floating Inset Sidebar tự thu gọn khi hẹp, lưới ghi chú **1–3 cột** tự thích ứng, đồng bộ Light/Dark/System + DWM titlebar + `WM_SETTINGCHANGE`.
+    - Trang Tùy biến Studio 2 cột gồm 3 mục (*Giao diện & Phong cách*, *Hành vi & Tự động ẩn*, *Dữ liệu & Phím tắt*) + **Live Preview Studio** ghim bên phải.
+    - Phím tắt: `Ctrl+N`, `Ctrl+F`, `Ctrl+,`, mũi tên, `Enter`, `Esc`.
+  - **Tờ ghi chú nổi, Bong bóng & Popover:** Cập nhật `crates/ui/src/theme.rs` (bo góc `12 DIP`, viền `SoftMac`/`Classic`, Hover Pill Toolbar 4 nút có `ColorButton`), `note_win.rs` (`set_border_style`, `CycleTheme`), `opacity_popup.rs` (`46×176 DIP` kiểu Control Center), `controller.rs` (`cycle_note_theme`, `ApplyOpacityToAllNotes`, `OpenDataFolder`).
+  - Bump workspace lên `0.4.0` (`Cargo.toml`, `Cargo.lock`) và cập nhật `README.md`.
 
-### Đã hoàn thiện & xác minh
-- **Kiến trúc Rust workspace 5 crate** (`edition = "2024"`, `resolver = "3"`, `windows = "0.101.0"` khai báo tập trung **1 lần** ở `Cargo.toml` gốc, `undocumented_unsafe_blocks = "deny"`, mọi khối `unsafe` đều có `// SAFETY:`):
-  - `crates/core` — 100% Rust thuần (**0 dependency `windows`**): `model.rs`, `settings.rs`, `store.rs`, `geometry.rs`, `autohide.rs`, `debounce.rs`.
-  - `crates/platform` — Dịch vụ Win32 + RAII: `raii.rs`, `storage.rs` (atomic JSON + sao lưu `.bak.<ts>` + tự di trú sang `%LOCALAPPDATA%\RiNotes`), `monitors.rs` (ưu tiên `MONITORINFOF_PRIMARY` + `enumerate_blocking_window_rects`), `instance.rs` (`Local\RiNotesSingleInstance`), `startup.rs` (`HKCU\...\Run\RiNotes`), `tray.rs` (Concept 04 icon).
-  - `crates/ui` —
-    - `theme.rs` & `note_win.rs`: Tờ note nổi pastel có ghim (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED` + `LWA_COLORKEY` `#FF00FF`, `RICHEDIT50W` `TM_PLAINTEXT` hỗ trợ gõ tiếng Việt UniKey/EVKey + `WS_VSCROLL`).
-    - **Bong bóng nổi riêng cho từng ghi chú (`48×48` DIP):** Nền tròn theo đúng màu pastel của ghi chú + **logo Concept 04** căn giữa (không số đếm, không chữ cái, không gom chung `DockWindow`). Kéo thả tự do (nhớ tọa độ riêng, clamp theo kích thước bong bóng), bấm 1 cái bung lại, chuột phải mở menu nhanh.
-    - **Tự ẩn & Tự hiện lại thông minh:** Hết thời gian chờ (`auto_hide_minutes`) khi có cửa sổ app khác che vùng note → tự thu thành bong bóng riêng (`auto_bubbled_ids`); thu nhỏ hết app / vùng note trống liên tục **1.5s** → tự bung lại (không cướp focus). Bong bóng bấm tay thu gọn sẽ giữ nguyên cho tới khi người dùng bấm vào.
-    - `mgr_layout.rs`, `mgr_paint.rs`, `mgr_win.rs`: Cửa sổ Quản lý & Cài đặt **khóa cứng kích thước `400×640` DIP** (gỡ `WS_MAXIMIZEBOX | WS_THICKFRAME`, không phóng to toàn màn hình), giao diện **Windows Sticky Notes** bằng **Direct2D + DirectWrite (`vi-VN`)**, 1 nút mắt Ẩn/Hiện toàn cục (xét toàn bộ collection), mỗi thẻ có **chấm tròn đổi 5 màu pastel** + **nút Mắt Ẩn/Hiện đơn lẻ** ở góc dưới phải, menu `⋯` tối giản (không ghi chữ tên màu), trang Cài đặt cuộn mượt (Khởi động cùng Windows, Tự động ẩn, Mặc định).
-    - `controller.rs`: Hàng đợi sự kiện `Dispatcher` (`VecDeque` + `DrainGuard`) chống panic `RefCell`, lưu ngay trên mọi sự kiện rời focus/ẩn/thoát.
-  - `crates/app` — Binary `rinotes.exe` (`#![windows_subsystem = "windows"]`, DPI V2, `build.rs` nhúng icon Concept 04 6 độ phân giải + `RT_VERSION` `FileDescription = "RiNotes"`, `0.2.0.0`).
-  - `crates/setup` — Bộ cài 1 file thuần Rust `RiNotes-Setup.exe` (không cần Admin/UAC, hỗ trợ `--silent` và `--uninstall`, tạo Desktop shortcut + Start Menu/Windows Search shortcut + `HKCU\...\Uninstall\RiNotes` + `HKCU\...\Run\RiNotes`, tự gỡ an toàn qua `System32\cmd.exe /D` + `System32\ping.exe`, chặn `%`/`!`, giải mã `HRESULT` `FACILITY_WIN32`).
-- **Tài liệu & đóng gói:** `README.md`, `tools/package.ps1`, `docs/superpowers/specs/2026-12-29-rinotes-design.md`, `docs/superpowers/plans/2026-12-29-rinotes-mvp.md`.
+## 3. Trọng tâm phiên tiếp theo (theo phản hồi người dùng)
+Người dùng phản hồi sau khi xem bản `v0.4.0`:
+> **"Phần cài đặt với thông báo chưa được tốt lắm"**
 
-### Kiểm định & Artifact hiện có
-- **Unit test:** `cargo test --workspace` → **74/74 đạt** (`core`: 26, `platform`: 15, `setup`: 6, `ui`: 27).
-- **Clippy:** `cargo clippy --workspace --all-targets -- -D warnings` → **0 cảnh báo, 0 lỗi**.
-- **Build đóng gói (`tools/package.ps1`):**
-  - `target\release\rinotes.exe` — **674,304 bytes** (`SHA256=A6778CDC5471CBD6ABEB73AC0E2BF0A98785F38330D9B85AA9D3B44AE77E2C41`)
-  - `target\release\RiNotes-Setup.exe` — **1,097,216 bytes** (`SHA256=997AB63BEA037A1D08AFD196A08F5CD08334D8211F4F749698C31E06B1ECFFA1`)
-- **Đã cài trên máy hiện tại (xác nhận tồn tại đủ):**
-  - App: `%LOCALAPPDATA%\Programs\RiNotes\rinotes.exe` (+ `rinotes-uninstall.exe`)
-  - Dữ liệu (JSON): `%LOCALAPPDATA%\RiNotes\notes.json` & `settings.json` (đã di trú từ `target\release\data\`)
-  - Desktop shortcut: `C:\Users\ASUS\OneDrive\Máy tính\RiNotes.lnk`
-  - Start Menu shortcut: `%APPDATA%\Microsoft\Windows\Start Menu\Programs\RiNotes.lnk`
-  - Registry: `HKCU\...\Uninstall\RiNotes` (`v0.2.0`) và `HKCU\...\Run\RiNotes`
+Gợi ý việc cần làm đầu tiên khi mở phiên sau (hỏi rõ chi tiết hoặc xin ảnh chụp màn hình Windows trước khi code):
+1. **Cải thiện phần Cài đặt / Studio** (`crates/ui/src/mgr_layout.rs`, `mgr_paint.rs`, `mgr_win.rs`):
+   - Rà soát lại bố cục, khoảng cách, mật độ thông tin, hành vi cuộn, độ rõ ràng của các điều khiển (thanh trượt độ trong suốt dọc, stepper, segmented control, Appearance Thumbnails, Live Preview Studio khi cửa sổ hẹp/rộng).
+   - Kiểm tra trải nghiệm hiển thị thực tế trên Windows DPI `100% / 125% / 150%`.
+2. **Cải thiện hệ thống Thông báo** (`crates/ui/src/controller.rs`, `mgr_win.rs`, `crates/app/src/main.rs`):
+   - Hiện tại app chủ yếu dùng `MessageBoxW` gốc của Windows cho cảnh báo/lỗi/xác nhận xóa và một badge nhỏ `✓ Đã lưu` (2 giây) trên toolbar khi lưu cài đặt.
+   - Thiết kế lại hệ thống **toast / banner thông báo in-app** đồng bộ Light/Dark (ví dụ phản hồi khi *Áp dụng độ mờ cho tất cả ghi chú*, lỗi ghi file, xóa/khôi phục ghi chú, trạng thái lưu cài đặt), và cân nhắc hộp thoại xác nhận hoặc undo ngắn hạn nếu người dùng cần.
 
-### Trạng thái Git & GitHub
-- **Release đang public trên GitHub:** mới chỉ có **`v0.1.0`** (`d21408c`, đính kèm `rinotes.exe` cũ `670,720` bytes).
-- **4 commit v0.2.0 đã nằm trên `main` local nhưng CHƯA đẩy lên GitHub:**
-  - `271bbec` `feat: lock Manager window size, embed VERSIONINFO, and standardize AppData storage`
-  - `dea3c59` `feat(setup): add single-file Rust installer and packaging script`
-  - `f0531a3` `fix(setup): harden deferred self-delete and unwrap FACILITY_WIN32 HRESULTs`
-  - `aa6448a` `docs: update README for RiNotes-Setup.exe and AppData storage`
-
----
-
-## 2. Quyết định thiết kế đã chốt (không tự đổi nếu user chưa yêu cầu)
-
-- **Giữ JSON** (`notes.json`, `settings.json`) tại `%LOCALAPPDATA%\RiNotes\` — user xác nhận ~5 ghi chú là quá đủ, không cần SQLite.
-- **Logo:** Concept 04 (sổ tay chữ R + bút chì nền vàng cam), nhúng qua `.ico` + `rinotes_logo_64.bgra`.
-- **Bong bóng:** Làm **riêng** cho từng ghi chú, **không gom chung**, **không hiện số đếm**, chỉ nền pastel theo màu note + logo Concept 04 ở giữa.
-- **Cửa sổ Quản lý:** Phong cách Windows Sticky Notes 1 cột, **khóa cứng kích thước `400×640` DIP** (không maximize, không resize).
-- **Menu `⋯` trên thẻ:** Không ghi tên màu bằng chữ; đổi màu bằng chấm tròn góc dưới phải, Ẩn/Hiện bằng icon Mắt góc dưới phải.
-- **Quyền chạy:** Luôn chạy quyền người dùng thường (standard user), không cần Admin/UAC.
-
----
-
-## 3. Việc ưu tiên đề xuất cho phiên tiếp theo
-
-1. **Đẩy `v0.2.0` lên GitHub** (khi user đồng ý):
-   - `git push origin main`
-   - Tạo Release **`v0.2.0`** đính kèm cả `target\release\RiNotes-Setup.exe` và `target\release\rinotes.exe`.
-2. **Kiểm tra thực tế sau khi user dùng thử `v0.2.0`:**
-   - Xác nhận icon Desktop, tìm `RiNotes` trong Windows Search, tên `RiNotes` trong Task Manager, độ mượt gõ tiếng Việt UniKey/EVKey, hành vi bong bóng riêng & tự hiện sau 1.5s.
-   - Ghi nhận các chỉnh sửa nhỏ còn tồn đọng từ các lượt review (nếu user gặp khi dùng):
-     - Batching trong `handle_timer_tick` khi nhiều note hết giờ cùng lúc (`controller.rs`).
-     - Thêm `CMD_COLLAPSE_BUBBLE` cho thẻ `RolledUp` cũ trong `mgr_win.rs` (nếu còn).
-     - Chặn `WM_QUERYENDSESSION`/`WM_ENDSESSION` để flush lưu khi tắt máy/đăng xuất Windows.
-     - Trích xuất logic `.res`/`VS_VERSIONINFO` dùng chung giữa `crates/app/build.rs` và `crates/setup/build.rs`.
-3. **Tính năng Giai đoạn 2 (khi user muốn phát triển tiếp — schema đã chừa sẵn trường `shape`, `pin_style`, `opacity`, `kind`, `checklist`):**
-   - Nhiều hình dáng giấy note & kiểu ghim/băng dính (theo ảnh mẫu đầu tiên user gửi).
-   - Thanh trượt chỉnh độ trong suốt (`WS_EX_LAYERED` + `LWA_ALPHA`).
-   - Chế độ ghi chú Checklist tương tác.
-   - Tự động cập nhật từ GitHub Releases (kèm kiểm tra SHA-256).
-
----
-
-## 4. Lệnh nhanh để kiểm tra / build lại
-
-```powershell
-cd "k:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes"
-git status -sb
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-powershell -ExecutionPolicy Bypass -File tools/package.ps1
+## 4. Kiến trúc mã nguồn chính
+```text
+RiNotes/
+├── .github/workflows/release.yml   # CI Windows: test, clippy, package.ps1, release khi push tag v*
+├── tools/package.ps1               # Build rinotes.exe + đóng gói RiNotes-Setup.exe
+├── docs/SESSION_HANDOFF.md         # File bàn giao này
+└── crates/
+    ├── core/                       # Thuần Rust: model, settings, store, geometry, autohide, debounce
+    ├── platform/                   # Win32: storage (AppData atomic), appearance (registry), monitors, instance, startup, tray, raii
+    ├── ui/                         # Win32 UI: mgr_layout, mgr_paint, mgr_win, note_win, opacity_popup, theme, controller
+    ├── app/                        # Entrypoint mỏng + assets/rinotes.ico + build.rs
+    ├── setup/                      # Bộ cài/gỡ 1 file thuần Rust (không cần Admin)
+    └── winres/                     # Build helper tạo file .res dùng chung (icon + VERSIONINFO)
 ```
+
+## 5. Lưu ý kỹ thuật bắt buộc
+- **`undocumented_unsafe_blocks = "deny"`:** Mọi khối `unsafe` đều phải có comment `// SAFETY:` riêng ngay phía trên.
+- **Quy trình build & release:**
+  - Trên VM Linux chỉ chạy được `cargo test -p rinotes-core -p rinotes-winres` và cross-Clippy:
+    ```bash
+    cargo clippy --workspace --exclude rinotes-setup --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+    RINOTES_EXE=/home/antigravity/RiNotes/target/release/rinotes.exe cargo clippy -p rinotes-setup --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+    ```
+  - **Không** upload binary bằng `gh release create` từ VM Linux; luôn bump version, push `main` + đẩy tag `v*` để GitHub Actions `windows-latest` tự test và phát hành Release.
+- **Thao tác sửa file:** Không gọi nhiều `replace_file_content` song song trên cùng 1 file (tránh corrupt UTF-8 / mất edit); sửa tuần tự hoặc dùng `write_to_file` khi viết lại file lớn.
+- **Tương thích dữ liệu:** Giữ nguyên JSON tương thích ngược tại `%LOCALAPPDATA%\RiNotes\`, không yêu cầu quyền Admin/UAC.
+- **Giao tiếp:** Trả lời ngắn gọn bằng **tiếng Việt**.
