@@ -223,6 +223,8 @@ pub enum ManagerHit {
     ModalConfirm,
     ToastClose,
     ToastBody,
+    ContextMenuBackdrop,
+    ContextMenuItem(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1818,6 +1820,76 @@ pub fn hit_test_toast(layout: &ToastLayout, x: f32, y: f32) -> Option<ManagerHit
         Some(ManagerHit::ToastBody)
     } else {
         None
+    }
+}
+
+/// Layout geometry for the floating Light/Dark-synchronized card context menu popover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextMenuLayout {
+    pub card: RectF,
+    pub item_rects: Vec<RectF>,
+    pub separator_y: Option<f32>,
+}
+
+/// Computes a viewport-clamped floating context menu anchored near `(anchor_x, anchor_y)`.
+pub fn compute_context_menu_layout(
+    w: f32,
+    h: f32,
+    anchor_x: f32,
+    anchor_y: f32,
+    item_count: usize,
+    separator_before: Option<usize>,
+) -> ContextMenuLayout {
+    let menu_w = 188.0_f32.min((w - 16.0).max(120.0));
+    let pad_y = 6.0;
+    let row_h = 32.0;
+    let sep_h = 9.0;
+    let has_sep = separator_before.is_some_and(|i| i > 0 && i < item_count);
+    let menu_h = pad_y * 2.0 + item_count as f32 * row_h + if has_sep { sep_h } else { 0.0 };
+
+    let margin = 8.0;
+    let mut left = anchor_x;
+    if left + menu_w > w - margin {
+        left = (anchor_x - menu_w).max(margin);
+    }
+    left = left.clamp(margin, (w - menu_w - margin).max(margin));
+
+    let mut top = anchor_y;
+    if top + menu_h > h - margin {
+        top = (anchor_y - menu_h).max(margin);
+    }
+    top = top.clamp(margin, (h - menu_h - margin).max(margin));
+
+    let card = RectF::from_xywh(left, top, menu_w, menu_h);
+    let mut item_rects = Vec::with_capacity(item_count);
+    let mut y = top + pad_y;
+    let mut separator_y = None;
+    for i in 0..item_count {
+        if has_sep && separator_before == Some(i) {
+            separator_y = Some(y + sep_h * 0.5);
+            y += sep_h;
+        }
+        item_rects.push(RectF::from_xywh(left + 5.0, y, menu_w - 10.0, row_h));
+        y += row_h;
+    }
+
+    ContextMenuLayout {
+        card,
+        item_rects,
+        separator_y,
+    }
+}
+
+pub fn hit_test_context_menu(layout: &ContextMenuLayout, x: f32, y: f32) -> ManagerHit {
+    for (idx, rect) in layout.item_rects.iter().enumerate() {
+        if rect.contains(x, y) {
+            return ManagerHit::ContextMenuItem(idx);
+        }
+    }
+    if layout.card.contains(x, y) {
+        ManagerHit::None
+    } else {
+        ManagerHit::ContextMenuBackdrop
     }
 }
 

@@ -13,13 +13,13 @@ use rinotes_core::settings::{
 use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
 use rinotes_platform::appearance::is_system_dark_mode;
 use rinotes_platform::monitors::enumerate_monitor_work_areas;
-use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHIcon, OwnedHMenu};
+use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHIcon};
 use rinotes_platform::tray::load_app_icon;
 use windows::Win32::Foundation::{COLORREF, E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, ClientToScreen, CreateSolidBrush, EndPaint, HBRUSH, HDC, InvalidateRect, OPAQUE,
-    PAINTSTRUCT, ScreenToClient, SetBkColor, SetBkMode, SetTextColor,
+    BeginPaint, CreateSolidBrush, EndPaint, HBRUSH, HDC, InvalidateRect, OPAQUE, PAINTSTRUCT,
+    ScreenToClient, SetBkColor, SetBkMode, SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -30,34 +30,33 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CREATESTRUCTW, CS_DBLCLKS, CallWindowProcW, CreatePopupMenu, CreateWindowExW,
-    DefWindowProcW, DestroyWindow, EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL,
-    GWLP_USERDATA, GWLP_WNDPROC, GetClientRect, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowTextLengthW, GetWindowTextW, HMENU, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW,
-    IDC_HAND, IDC_IBEAM, IsIconic, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    MF_SEPARATOR, MF_STRING, MINMAXINFO, MoveWindow, PostMessageW, RegisterClassExW, SM_CXICON,
-    SM_CXSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_NULL, WM_PAINT,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
-    WNDCLASSEXW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    CREATESTRUCTW, CS_DBLCLKS, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    EN_CHANGE, EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC,
+    GetClientRect, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
+    HMENU, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, IsIconic, IsWindow,
+    IsWindowVisible, KillTimer, LoadCursorW, MINMAXINFO, MoveWindow, PostMessageW,
+    RegisterClassExW, SM_CXICON, SM_CXSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETFONT, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::mgr_layout::{
     DEFAULT_MANAGER_HEIGHT_DIP, DEFAULT_MANAGER_WIDTH_DIP, MIN_MANAGER_HEIGHT_DIP,
     MIN_MANAGER_WIDTH_DIP, ManagerHit, ManagerTab, NotesViewLayout, RectF, StudioSection,
-    StudioViewLayout, VisibilityFilter, compute_confirm_modal_layout, compute_filter_counts,
-    compute_notes_view, compute_studio_view, compute_toast_layout, estimate_modal_body_lines,
-    hit_test_confirm_modal, hit_test_notes, hit_test_studio, hit_test_toast,
-    opacity_from_vertical_slider,
+    StudioViewLayout, VisibilityFilter, compute_confirm_modal_layout, compute_context_menu_layout,
+    compute_filter_counts, compute_notes_view, compute_studio_view, compute_toast_layout,
+    estimate_modal_body_lines, hit_test_confirm_modal, hit_test_context_menu, hit_test_notes,
+    hit_test_studio, hit_test_toast, opacity_from_vertical_slider,
 };
 use crate::mgr_paint::{
-    ConfirmModalRenderState, D2dManagerRenderer, NotesRenderState, OverlayRenderState,
-    StudioRenderState, ToastRenderState,
+    ConfirmModalRenderState, ContextMenuIcon, ContextMenuItemRender, ContextMenuRenderState,
+    D2dManagerRenderer, NotesRenderState, OverlayRenderState, StudioRenderState, ToastRenderState,
 };
 pub use crate::mgr_paint::ToastKind;
 use crate::theme::{create_ui_font, rgb_colorref, scale_dip};
@@ -98,10 +97,6 @@ const COLOR_DARK_CAPTION_TEXT: COLORREF = rgb_colorref(0xF5, 0xF5, 0xF7);
 const COLOR_DARK_SEARCH_BG: COLORREF = rgb_colorref(0x36, 0x36, 0x3A);
 const COLOR_DARK_TEXT: COLORREF = rgb_colorref(0xF5, 0xF5, 0xF7);
 
-const CMD_OPEN: usize = 1;
-const CMD_COLLAPSE_BUBBLE: usize = 2;
-const CMD_DELETE: usize = 20;
-
 static MANAGER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
 /// Events emitted by the dedicated [`ManagerWindow`] to the application controller.
@@ -127,6 +122,28 @@ pub type ManagerEventSink = Rc<dyn Fn(ManagerUiEvent)>;
 struct EditSubclassState {
     original_proc: WNDPROC,
     parent: HWND,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContextMenuAction {
+    Open,
+    CollapseBubble,
+    Delete,
+}
+
+struct ContextMenuEntry {
+    action: ContextMenuAction,
+    label: &'static str,
+    icon: ContextMenuIcon,
+    destructive: bool,
+}
+
+struct ContextMenuState {
+    note_id: NoteId,
+    anchor_x: f32,
+    anchor_y: f32,
+    entries: Vec<ContextMenuEntry>,
+    separator_before: Option<usize>,
 }
 
 struct ConfirmModalState {
@@ -171,6 +188,7 @@ struct ManagerInner {
     opacity_drag_initial: Option<u8>,
     tracking_mouse: bool,
     show_saved_badge: bool,
+    context_menu: Option<ContextMenuState>,
     confirm_modal: Option<ConfirmModalState>,
     active_toast: Option<ToastItem>,
     toast_queue: VecDeque<ToastItem>,
@@ -311,6 +329,7 @@ impl ManagerWindow {
                 opacity_drag_initial: None,
                 tracking_mouse: false,
                 show_saved_badge: false,
+                context_menu: None,
                 confirm_modal: None,
                 active_toast: None,
                 toast_queue: VecDeque::new(),
@@ -716,6 +735,7 @@ fn centered_origin_on_primary(win_w: i32, win_h: i32) -> (i32, i32) {
 }
 
 fn apply_dwm_titlebar_style(hwnd: HWND, is_dark: bool) {
+    rinotes_platform::appearance::apply_preferred_app_theme(is_dark);
     let dark_mode: i32 = i32::from(is_dark);
     let (caption_color, text_color) = if is_dark {
         (COLOR_DARK_CAPTION, COLOR_DARK_CAPTION_TEXT)
@@ -1062,6 +1082,11 @@ fn focus_search_edit(hwnd: HWND) {
 fn handle_escape_action(hwnd: HWND) {
     let action = window_state(hwnd).map(|state| {
         let mut inner = state.inner.borrow_mut();
+        if inner.context_menu.take().is_some() {
+            inner.hovered = ManagerHit::None;
+            inner.pressed = ManagerHit::None;
+            return (3u8, false, HWND::default());
+        }
         if inner.confirm_modal.take().is_some() {
             inner.hovered = ManagerHit::None;
             inner.pressed = ManagerHit::None;
@@ -1138,6 +1163,17 @@ fn hit_test_current(hwnd: HWND, x_dip: f32, y_dip: f32) -> ManagerHit {
             let modal_layout =
                 compute_confirm_modal_layout(w, h, estimate_modal_body_lines(&modal.message));
             return hit_test_confirm_modal(&modal_layout, x_dip, y_dip);
+        }
+        if let Some(menu) = &inner.context_menu {
+            let menu_layout = compute_context_menu_layout(
+                w,
+                h,
+                menu.anchor_x,
+                menu.anchor_y,
+                menu.entries.len(),
+                menu.separator_before,
+            );
+            return hit_test_context_menu(&menu_layout, x_dip, y_dip);
         }
         if let Some(toast) = &inner.active_toast {
             let toast_layout = compute_toast_layout(w, h, &toast.message);
@@ -1225,6 +1261,34 @@ fn paint_manager(hwnd: HWND) {
         let h = px_to_dip(ph, dpi);
         let is_dark = inner.is_dark();
 
+        let menu_layout = inner.context_menu.as_ref().map(|menu| {
+            compute_context_menu_layout(
+                w,
+                h,
+                menu.anchor_x,
+                menu.anchor_y,
+                menu.entries.len(),
+                menu.separator_before,
+            )
+        });
+        let menu_items: Vec<ContextMenuItemRender<'_>> = inner
+            .context_menu
+            .as_ref()
+            .map(|menu| {
+                menu.entries
+                    .iter()
+                    .map(|e| ContextMenuItemRender {
+                        label: e.label,
+                        icon: e.icon,
+                        destructive: e.destructive,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let context_menu_state = menu_layout.as_ref().map(|layout| ContextMenuRenderState {
+            items: &menu_items,
+            layout,
+        });
         let modal_layout = inner.confirm_modal.as_ref().map(|m| {
             compute_confirm_modal_layout(w, h, estimate_modal_body_lines(&m.message))
         });
@@ -1254,6 +1318,7 @@ fn paint_manager(hwnd: HWND) {
             _ => None,
         };
         let overlay = OverlayRenderState {
+            context_menu: context_menu_state,
             confirm_modal: confirm_state,
             toast: toast_state,
         };
@@ -1320,75 +1385,51 @@ fn paint_manager(hwnd: HWND) {
 }
 
 fn show_card_context_menu(hwnd: HWND, note_id: &str, client_x: i32, client_y: i32) {
-    let visibility = window_state(hwnd).and_then(|state| {
-        state
-            .inner
-            .borrow()
+    let changed = window_state(hwnd).is_some_and(|state| {
+        let mut inner = state.inner.borrow_mut();
+        let Some(vis) = inner
             .notes
             .iter()
             .find(|n| n.id == note_id)
             .map(|n| n.visibility)
-    });
-    let Some(vis) = visibility else {
-        return;
-    };
-
-    // SAFETY: `CreatePopupMenu` returns an owned handle wrapped immediately in `OwnedHMenu`.
-    let Ok(raw_menu) = (unsafe { CreatePopupMenu() }) else {
-        return;
-    };
-    let menu = OwnedHMenu::new(raw_menu);
-
-    let can_bubble = matches!(vis, Visibility::Expanded | Visibility::RolledUp);
-    let ok = append_menu_item(menu.get(), CMD_OPEN, "Mở ghi chú")
-        && (!can_bubble || append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng"));
-    if !ok {
-        return;
-    }
-    // SAFETY: `menu.get()` is valid; `MF_SEPARATOR` ignores the text pointer.
-    if unsafe { AppendMenuW(menu.get(), MF_SEPARATOR, 0, PCWSTR::null()) }.is_err() {
-        return;
-    }
-    if !append_menu_item(menu.get(), CMD_DELETE, "Xóa ghi chú") {
-        return;
-    }
-
-    let mut pt = POINT {
-        x: client_x,
-        y: client_y,
-    };
-    // SAFETY: `hwnd` is valid and `pt` is writable stack storage.
-    if !unsafe { ClientToScreen(hwnd, &mut pt) }.as_bool() {
-        return;
-    }
-    // SAFETY: Focus parent window before `TrackPopupMenu` so outside clicks dismiss cleanly.
-    unsafe {
-        let _ = SetForegroundWindow(hwnd);
-    }
-    // SAFETY: `menu.get()` and `hwnd` are valid for the duration of `TrackPopupMenu`.
-    let cmd = unsafe {
-        TrackPopupMenu(
-            menu.get(),
-            TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
-            pt.x,
-            pt.y,
-            None,
-            hwnd,
-            None,
-        )
-    };
-    // SAFETY: Standard Win32 popup-menu dismissal handshake.
-    unsafe {
-        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-    }
-
-    match cmd.0 as usize {
-        CMD_OPEN => emit_event(hwnd, ManagerUiEvent::OpenNote(note_id.to_string())),
-        CMD_COLLAPSE_BUBBLE => {
-            emit_event(hwnd, ManagerUiEvent::CollapseToBubble(note_id.to_string()));
+        else {
+            return false;
+        };
+        let mut entries = vec![ContextMenuEntry {
+            action: ContextMenuAction::Open,
+            label: "Mở ghi chú",
+            icon: ContextMenuIcon::Open,
+            destructive: false,
+        }];
+        if matches!(vis, Visibility::Expanded | Visibility::RolledUp) {
+            entries.push(ContextMenuEntry {
+                action: ContextMenuAction::CollapseBubble,
+                label: "Thu thành bong bóng",
+                icon: ContextMenuIcon::Bubble,
+                destructive: false,
+            });
         }
-        CMD_DELETE => confirm_and_delete_note(hwnd, note_id),
-        _ => {}
+        let sep_idx = entries.len();
+        entries.push(ContextMenuEntry {
+            action: ContextMenuAction::Delete,
+            label: "Xóa ghi chú",
+            icon: ContextMenuIcon::Delete,
+            destructive: true,
+        });
+        let dpi = inner.dpi;
+        inner.context_menu = Some(ContextMenuState {
+            note_id: note_id.to_string(),
+            anchor_x: px_to_dip(client_x, dpi),
+            anchor_y: px_to_dip(client_y, dpi),
+            entries,
+            separator_before: Some(sep_idx),
+        });
+        inner.hovered = ManagerHit::None;
+        inner.pressed = ManagerHit::None;
+        true
+    });
+    if changed {
+        invalidate(hwnd);
     }
 }
 
@@ -1401,6 +1442,7 @@ fn confirm_and_delete_note(hwnd: HWND, note_id: &str) {
             .find(|n| n.id == note_id)
             .map(|n| derive_title(&n.content, DEFAULT_TITLE_MAX_CHARS))
             .unwrap_or_else(|| "ghi chú này".to_string());
+        inner.context_menu = None;
         inner.confirm_modal = Some(ConfirmModalState {
             note_id: note_id.to_string(),
             title: "Xóa ghi chú?".to_string(),
@@ -1417,12 +1459,6 @@ fn confirm_and_delete_note(hwnd: HWND, note_id: &str) {
         sync_search_edit(hwnd);
         invalidate(hwnd);
     }
-}
-
-fn append_menu_item(menu: HMENU, id: usize, label: &str) -> bool {
-    let wide = to_wide_null(label);
-    // SAFETY: `menu` is valid and `wide` is NUL-terminated UTF-16 alive during `AppendMenuW`.
-    unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(wide.as_ptr())) }.is_ok()
 }
 
 fn apply_opacity_slider_y(hwnd: HWND, y_dip: f32) -> Option<u8> {
@@ -1484,6 +1520,39 @@ fn move_card_selection(hwnd: HWND, delta: isize) {
 
 fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
     match hit {
+        ManagerHit::ContextMenuBackdrop => {
+            if let Some(state) = window_state(hwnd) {
+                let mut inner = state.inner.borrow_mut();
+                inner.context_menu = None;
+                inner.hovered = ManagerHit::None;
+                inner.pressed = ManagerHit::None;
+            }
+            invalidate(hwnd);
+        }
+        ManagerHit::ContextMenuItem(idx) => {
+            let picked = window_state(hwnd).and_then(|state| {
+                let mut inner = state.inner.borrow_mut();
+                inner.hovered = ManagerHit::None;
+                inner.pressed = ManagerHit::None;
+                let menu = inner.context_menu.take()?;
+                let entry = menu.entries.get(idx)?;
+                Some((entry.action, menu.note_id))
+            });
+            invalidate(hwnd);
+            if let Some((action, note_id)) = picked {
+                match action {
+                    ContextMenuAction::Open => {
+                        emit_event(hwnd, ManagerUiEvent::OpenNote(note_id));
+                    }
+                    ContextMenuAction::CollapseBubble => {
+                        emit_event(hwnd, ManagerUiEvent::CollapseToBubble(note_id));
+                    }
+                    ContextMenuAction::Delete => {
+                        confirm_and_delete_note(hwnd, &note_id);
+                    }
+                }
+            }
+        }
         ManagerHit::ModalCancel | ManagerHit::ModalBackdrop => {
             let _ = close_confirm_modal(hwnd);
         }
@@ -1879,7 +1948,9 @@ unsafe extern "system" fn manager_wnd_proc(
                 };
                 let cursor_id = match hit {
                     ManagerHit::SearchBox => IDC_IBEAM,
-                    ManagerHit::None | ManagerHit::ModalBackdrop => IDC_ARROW,
+                    ManagerHit::None
+                    | ManagerHit::ModalBackdrop
+                    | ManagerHit::ContextMenuBackdrop => IDC_ARROW,
                     _ => IDC_HAND,
                 };
                 // SAFETY: Loads a standard shared system cursor constant.
@@ -2303,7 +2374,10 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
-            if window_state(hwnd).is_some_and(|s| s.inner.borrow().confirm_modal.is_some()) {
+            if window_state(hwnd).is_some_and(|s| {
+                let inner = s.inner.borrow();
+                inner.confirm_modal.is_some() || inner.context_menu.is_some()
+            }) {
                 return LRESULT(0);
             }
             let (px, py) = extract_signed_coords(lparam);
@@ -2318,16 +2392,25 @@ unsafe extern "system" fn manager_wnd_proc(
             if window_state(hwnd).is_some_and(|s| s.inner.borrow().confirm_modal.is_some()) {
                 return LRESULT(0);
             }
+            let had_menu = window_state(hwnd).is_some_and(|s| {
+                s.inner.borrow_mut().context_menu.take().is_some()
+            });
             let (px, py) = extract_signed_coords(lparam);
             let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
             let hit = hit_test_current(hwnd, px_to_dip(px, dpi), px_to_dip(py, dpi));
             if let ManagerHit::CardBody(id) | ManagerHit::CardMore(id) = hit {
                 show_card_context_menu(hwnd, &id, px, py);
+            } else if had_menu {
+                invalidate(hwnd);
             }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             if window_state(hwnd).is_some_and(|s| s.inner.borrow().confirm_modal.is_some()) {
+                return LRESULT(0);
+            }
+            if window_state(hwnd).is_some_and(|s| s.inner.borrow_mut().context_menu.take().is_some()) {
+                invalidate(hwnd);
                 return LRESULT(0);
             }
             let delta = hiword(wparam.0) as i16;

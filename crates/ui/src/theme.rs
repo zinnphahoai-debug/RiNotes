@@ -5,9 +5,9 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW,
     CreatePen, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_END_ELLIPSIS,
     DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DrawTextW, Ellipse, FF_SWISS, FW_BOLD, FW_NORMAL,
-    FillRect, GetStockObject, HALFTONE, HDC, HGDIOBJ, LineTo, MoveToEx, NULL_BRUSH, NULL_PEN,
+    FillRect, GetStockObject, HDC, HGDIOBJ, LineTo, MoveToEx, NULL_BRUSH, NULL_PEN,
     OUT_DEFAULT_PRECIS, PS_INSIDEFRAME, PS_SOLID, Polygon, RoundRect, SRCCOPY, SelectObject,
-    SetBkMode, SetBrushOrgEx, SetStretchBltMode, SetTextColor, StretchDIBits, TRANSPARENT,
+    SetBkMode, SetTextColor, StretchDIBits, TRANSPARENT,
 };
 use windows::core::PCWSTR;
 
@@ -167,6 +167,7 @@ pub fn next_theme(current: &str) -> &'static str {
 
 /// Blends the 64×64 premultiplied BGRA Concept 04 logo onto an opaque `bg_rgb` background,
 /// returning a top-down 32-bpp BGRA `Vec<u32>` suitable for `StretchDIBits` with zero halo.
+#[cfg(test)]
 pub(crate) fn blend_logo_on_rgb(bg_rgb: (u8, u8, u8)) -> Vec<u32> {
     let mut out = Vec::with_capacity(64 * 64);
     for px in LOGO_64_BGRA.as_chunks::<4>().0 {
@@ -634,8 +635,8 @@ pub fn paint_pinned_note(
     paint_push_pin(hdc, layout, null_pen, palette, border_color, border_w);
 }
 
-/// Paints a floating circular pastel chat-bubble note displaying the Logo B RiNotes icon
-/// pre-blended onto the bubble fill for halo-free color keying.
+/// Paints a sleek, minimalist floating circular pastel bubble displaying a crisp anti-aliased
+/// sticky-note glyph (matching the macOS-inspired Live Preview bubble).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_bubble_note(
     hdc: HDC,
@@ -651,73 +652,181 @@ pub fn paint_bubble_note(
     }
 
     let safe_dpi = if dpi == 0 { 96 } else { dpi };
-    let border_w = PaperPalette::border_thickness_for(border_style, safe_dpi);
-    let border_color = if hovered && border_style == NoteBorderStyle::SoftMac {
-        palette.pin_head_colorref()
-    } else {
-        palette.border_colorref_for(border_style)
-    };
-    let inset = 2.min(width / 4).min(height / 4);
+    let _ = border_style;
 
-    // SAFETY: `CreateSolidBrush` takes a plain `COLORREF` value; ownership transfers to RAII.
-    let colorkey_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLORKEY_TRANSPARENT) });
-    let client_rc = RECT {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: height,
-    };
-    // SAFETY: `hdc` is a valid drawing DC, `client_rc` is valid on the stack, and
-    // `colorkey_brush.0` is alive for this call.
-    unsafe {
-        let _ = FillRect(hdc, &client_rc, colorkey_brush.0);
-    }
+    let key_r = (COLORKEY_TRANSPARENT.0 & 0xFF) as u8;
+    let key_g = ((COLORKEY_TRANSPARENT.0 >> 8) & 0xFF) as u8;
+    let key_b = ((COLORKEY_TRANSPARENT.0 >> 16) & 0xFF) as u8;
 
-    let (bg_color, bg_rgb) = if hovered {
-        (palette.hover_colorref(), palette.hover_rgb)
+    let bg_rgb = if hovered {
+        palette.hover_rgb
     } else {
-        (palette.paper_colorref(), palette.paper_rgb)
+        palette.paper_rgb
     };
-    // SAFETY: Solid brush/pen constructors accept value parameters; ownership transfers to RAII.
-    let bubble_brush = OwnedHBrush(unsafe { CreateSolidBrush(bg_color) });
-    // SAFETY: See above.
-    let outline_pen = OwnedHPen(unsafe {
-        CreatePen(
-            PS_INSIDEFRAME,
-            if hovered { border_w + 1 } else { border_w },
-            border_color,
-        )
-    });
-    let bubble_rc = RECT {
-        left: inset,
-        top: inset,
-        right: (width - inset).max(inset + 1),
-        bottom: (height - inset).max(inset + 1),
+    let accent_rgb = palette.pin_head_rgb;
+    let outline_rgb = if hovered {
+        blend_rgb(palette.pin_head_rgb, palette.outline_rgb, 0.45)
+    } else if border_style == NoteBorderStyle::Classic {
+        (0x48, 0x48, 0x48)
+    } else {
+        palette.outline_rgb
     };
-    {
-        let _brush_guard = SelectedGdiObject::select(hdc, bubble_brush.0.into());
-        let _pen_guard = SelectedGdiObject::select(hdc, outline_pen.0.into());
-        // SAFETY: `hdc` is valid with `bubble_brush` and `outline_pen` selected.
-        unsafe {
-            let _ = Ellipse(
-                hdc,
-                bubble_rc.left,
-                bubble_rc.top,
-                bubble_rc.right,
-                bubble_rc.bottom,
-            );
+    let line_rgb = (0x5E, 0x56, 0x4A);
+    let highlight_rgb = (255u8, 255u8, 255u8);
+
+    // Build a top-down 32-bpp BGRA buffer matching the bubble window size.
+    // The outer edge snaps cleanly to `COLORKEY_TRANSPARENT` (no fuzzy magenta halo),
+    // while every interior ring, rounded card, header bar, and text line is 4x-supersampled
+    // silky smooth directly onto the pastel bubble surface.
+    let w_usize = width as usize;
+    let h_usize = height as usize;
+    let mut pixels = vec![0u8; w_usize * h_usize * 4];
+
+    let min_dim = width.min(height) as f32;
+    let cx = width as f32 * 0.5;
+    let cy = height as f32 * 0.5;
+    let outer_r = (min_dim * 0.5 - 1.5).max(4.0);
+    let border_thickness = (if hovered { 1.6 } else { 1.25 }) * (safe_dpi as f32 / 96.0).max(1.0);
+    let inner_r = (outer_r - border_thickness).max(1.0);
+    let spec_r = (inner_r - 1.4 * (safe_dpi as f32 / 96.0).max(1.0)).max(1.0);
+
+    // Centered minimalist rounded sticky-note card glyph geometry.
+    let card_size = outer_r * 0.96;
+    let card_half = card_size * 0.5;
+    let card_radius = (card_size * 0.22).max(2.0);
+    let card_border = (1.1 * (safe_dpi as f32 / 96.0).max(1.0)).max(1.0);
+    let hdr_pad = card_size * 0.11;
+    let hdr_left = -card_half + hdr_pad;
+    let hdr_right = card_half - hdr_pad;
+    let hdr_top = -card_half + hdr_pad;
+    let hdr_bottom = hdr_top + (card_size * 0.23).max(2.5);
+    let hdr_radius = (hdr_bottom - hdr_top) * 0.36;
+
+    let line_h = (card_size * 0.085).max(1.2);
+    let line_r = line_h * 0.5;
+    let l1_cy = card_half * 0.12;
+    let l2_cy = card_half * 0.48;
+    let l1_left = -card_half + card_size * 0.18;
+    let l1_right = card_half - card_size * 0.18;
+    let l2_left = l1_left;
+    let l2_right = card_half - card_size * 0.34;
+
+    const SAMPLES: usize = 4;
+    let sample_offsets = [0.125f32, 0.375, 0.625, 0.875];
+    let inv_total = 1.0 / (SAMPLES * SAMPLES) as f32;
+
+    for y in 0..height {
+        for x in 0..width {
+            let idx = (y as usize * w_usize + x as usize) * 4;
+            let px_c = x as f32 + 0.5;
+            let py_c = y as f32 + 0.5;
+            let dx_c = px_c - cx;
+            let dy_c = py_c - cy;
+            let dist_c = (dx_c * dx_c + dy_c * dy_c).sqrt();
+
+            // Binary outer mask prevents magenta fringe with LWA_COLORKEY.
+            if dist_c > outer_r {
+                pixels[idx] = key_b;
+                pixels[idx + 1] = key_g;
+                pixels[idx + 2] = key_r;
+                pixels[idx + 3] = 255;
+                continue;
+            }
+
+            let mut acc_r = 0.0f32;
+            let mut acc_g = 0.0f32;
+            let mut acc_b = 0.0f32;
+
+            for oy in &sample_offsets {
+                for ox in &sample_offsets {
+                    let sx = x as f32 + *ox - cx;
+                    let sy = y as f32 + *oy - cy;
+                    let d = (sx * sx + sy * sy).sqrt();
+
+                    // Base pastel fill with subtle vertical top-light sheen.
+                    let sheen_t = ((sy / outer_r) * -0.5 + 0.5).clamp(0.0, 1.0);
+                    let mut col = blend_rgb(bg_rgb, highlight_rgb, sheen_t * if hovered { 0.22 } else { 0.14 });
+
+                    // Soft thin outer ring.
+                    if d >= inner_r {
+                        col = outline_rgb;
+                    } else if d >= spec_r - 0.8 && d <= spec_r {
+                        // Delicate inner specular glass ring.
+                        col = blend_rgb(col, highlight_rgb, 0.52);
+                    }
+
+                    // Minimalist sticky-note card shadow inside the bubble.
+                    let sd_shadow = sdf_rounded_box(sx, sy - 1.2, card_half, card_half, card_radius);
+                    if sd_shadow <= 0.0 {
+                        col = blend_rgb(col, (0, 0, 0), 0.10);
+                    }
+
+                    // Rounded white card body with soft accent border.
+                    let sd_card = sdf_rounded_box(sx, sy, card_half, card_half, card_radius);
+                    if sd_card <= 0.0 {
+                        col = if sd_card >= -card_border {
+                            blend_rgb(accent_rgb, outline_rgb, 0.25)
+                        } else {
+                            blend_rgb(highlight_rgb, bg_rgb, 0.16)
+                        };
+
+                        // Accent top header bar inside the card.
+                        let hdr_cx = (hdr_left + hdr_right) * 0.5;
+                        let hdr_cy = (hdr_top + hdr_bottom) * 0.5;
+                        let sd_hdr = sdf_rounded_box(
+                            sx - hdr_cx,
+                            sy - hdr_cy,
+                            (hdr_right - hdr_left) * 0.5,
+                            (hdr_bottom - hdr_top) * 0.5,
+                            hdr_radius,
+                        );
+                        if sd_hdr <= 0.0 {
+                            col = accent_rgb;
+                        }
+
+                        // Line 1.
+                        let sd_l1 = sdf_rounded_box(
+                            sx - (l1_left + l1_right) * 0.5,
+                            sy - l1_cy,
+                            (l1_right - l1_left) * 0.5,
+                            line_h * 0.5,
+                            line_r,
+                        );
+                        if sd_l1 <= 0.0 {
+                            col = blend_rgb(col, line_rgb, 0.52);
+                        }
+
+                        // Line 2.
+                        let sd_l2 = sdf_rounded_box(
+                            sx - (l2_left + l2_right) * 0.5,
+                            sy - l2_cy,
+                            (l2_right - l2_left) * 0.5,
+                            line_h * 0.5,
+                            line_r,
+                        );
+                        if sd_l2 <= 0.0 {
+                            col = blend_rgb(col, line_rgb, 0.42);
+                        }
+                    }
+
+                    acc_r += col.0 as f32;
+                    acc_g += col.1 as f32;
+                    acc_b += col.2 as f32;
+                }
+            }
+
+            pixels[idx] = (acc_b * inv_total).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 1] = (acc_g * inv_total).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 2] = (acc_r * inv_total).round().clamp(0.0, 255.0) as u8;
+            pixels[idx + 3] = 255;
         }
     }
 
-    let pixels = blend_logo_on_rgb(bg_rgb);
-    let logo_size = scale_dip(28, safe_dpi).clamp(1, width.min(height));
-    let dest_x = (width - logo_size) / 2;
-    let dest_y = (height - logo_size) / 2;
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: 64,
-            biHeight: -64,
+            biWidth: width,
+            biHeight: -height,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -726,33 +835,43 @@ pub fn paint_bubble_note(
         ..Default::default()
     };
 
-    // SAFETY: `hdc` is valid, `pixels` contains exactly `64 * 64` 32-bpp BGRA pixels matching
-    // `bmi`, and `SetBrushOrgEx(0, 0)` keeps brush alignment valid after `HALFTONE`.
+    // SAFETY: `hdc` is valid and `pixels` holds exactly `width * height * 4` bytes matching `bmi`.
     unsafe {
-        let prev_mode = SetStretchBltMode(hdc, HALFTONE);
-        let _ = SetBrushOrgEx(hdc, 0, 0, None);
         let _ = StretchDIBits(
             hdc,
-            dest_x,
-            dest_y,
-            logo_size,
-            logo_size,
             0,
             0,
-            64,
-            64,
+            width,
+            height,
+            0,
+            0,
+            width,
+            height,
             Some(pixels.as_ptr().cast()),
             &bmi,
             DIB_RGB_COLORS,
             SRCCOPY,
         );
-        if prev_mode != 0 {
-            let _ = SetStretchBltMode(
-                hdc,
-                windows::Win32::Graphics::Gdi::STRETCH_BLT_MODE(prev_mode),
-            );
-        }
     }
+}
+
+fn sdf_rounded_box(px: f32, py: f32, half_w: f32, half_h: f32, radius: f32) -> f32 {
+    let r = radius.min(half_w).min(half_h).max(0.0);
+    let qx = px.abs() - (half_w - r);
+    let qy = py.abs() - (half_h - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn blend_rgb(base: (u8, u8, u8), overlay: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let clamped = t.clamp(0.0, 1.0);
+    let inv = 1.0 - clamped;
+    (
+        (base.0 as f32 * inv + overlay.0 as f32 * clamped).round() as u8,
+        (base.1 as f32 * inv + overlay.1 as f32 * clamped).round() as u8,
+        (base.2 as f32 * inv + overlay.2 as f32 * clamped).round() as u8,
+    )
 }
 
 fn paint_folded_corner(

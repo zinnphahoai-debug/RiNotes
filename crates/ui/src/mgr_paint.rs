@@ -31,10 +31,10 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::core::{HRESULT, Result, w};
 
 use crate::mgr_layout::{
-    CARD_ACCENT_BAR_DIP, CARD_FOOTER_HEIGHT_DIP, CARD_RADIUS_DIP, ConfirmModalLayout, ManagerHit,
-    NotesViewLayout, RectF, SIDEBAR_RADIUS_DIP, STUDIO_GROUP_RADIUS_DIP, StickyCardLayout,
-    StudioSection, StudioViewLayout, ToastLayout, VisibilityFilter, WorkspaceShellLayout,
-    format_note_timestamp,
+    CARD_ACCENT_BAR_DIP, CARD_FOOTER_HEIGHT_DIP, CARD_RADIUS_DIP, ConfirmModalLayout,
+    ContextMenuLayout, ManagerHit, NotesViewLayout, RectF, SIDEBAR_RADIUS_DIP,
+    STUDIO_GROUP_RADIUS_DIP, StickyCardLayout, StudioSection, StudioViewLayout, ToastLayout,
+    VisibilityFilter, WorkspaceShellLayout, format_note_timestamp,
 };
 use crate::theme::{LOGO_64_BGRA, PaperPalette};
 
@@ -324,9 +324,33 @@ pub struct ConfirmModalRenderState<'a> {
     pub layout: &'a ConfirmModalLayout,
 }
 
+/// Vector icon displayed beside an item in the floating card context menu popover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextMenuIcon {
+    Open,
+    Bubble,
+    Delete,
+}
+
+/// Render entry for a single row in the floating card context menu popover.
+#[derive(Debug)]
+pub struct ContextMenuItemRender<'a> {
+    pub label: &'a str,
+    pub icon: ContextMenuIcon,
+    pub destructive: bool,
+}
+
+/// Per-frame state for an active floating Light/Dark context menu popover.
+#[derive(Debug)]
+pub struct ContextMenuRenderState<'a> {
+    pub items: &'a [ContextMenuItemRender<'a>],
+    pub layout: &'a ContextMenuLayout,
+}
+
 /// Optional overlays drawn on top of either Notes or Studio views.
 #[derive(Debug, Default)]
 pub struct OverlayRenderState<'a> {
+    pub context_menu: Option<ContextMenuRenderState<'a>>,
     pub confirm_modal: Option<ConfirmModalRenderState<'a>>,
     pub toast: Option<ToastRenderState<'a>>,
 }
@@ -1701,6 +1725,21 @@ impl D2dManagerRenderer {
             );
         }
 
+        // Dynamically scale sticky note preview to reflect default_width / default_height live!
+        let _ = logo;
+        let max_pw = (doc.width() - 28.0).max(80.0);
+        let max_ph = (note_rect.bottom - (doc.top + 30.0)).max(68.0);
+        let ref_max_w = 500.0_f32;
+        let ref_max_h = 460.0_f32;
+        let raw_w = (settings.default_width as f32).clamp(180.0, 800.0);
+        let raw_h = (settings.default_height as f32).clamp(120.0, 800.0);
+        let scale = (max_pw / ref_max_w).min(max_ph / ref_max_h);
+        let pw = (raw_w * scale).clamp(84.0, max_pw);
+        let ph = (raw_h * scale).clamp(62.0, max_ph);
+        let area_cx = doc.center_x();
+        let area_cy = (doc.top + 30.0 + note_rect.bottom) * 0.5;
+        let preview_note = RectF::from_xywh(area_cx - pw * 0.5, area_cy - ph * 0.5, pw, ph);
+
         // Real translucent sticky note preview!
         let alpha = (settings.default_style.opacity as f32 / 255.0).clamp(0.22, 1.0);
         let paper_pal = PaperPalette::from_theme(&settings.default_style.theme);
@@ -1729,12 +1768,17 @@ impl D2dManagerRenderer {
             paper_pal.pin_head_rgb.2,
             alpha,
         );
-        let note_shadow = RectF::new(note_rect.left, note_rect.top + 4.0, note_rect.right, note_rect.bottom + 4.0);
-        fill_round_rect(rt, brush, note_shadow, 12.0, rgba(0, 0, 0, 0.14 * alpha));
-        fill_round_rect(rt, brush, note_rect, 12.0, paper_col);
-        stroke_round_rect(rt, brush, note_rect, 12.0, border_col, border_w);
-        fill_circle(rt, brush, note_rect.center_x(), note_rect.top + 1.0, 6.0, pin_col);
-        stroke_circle(rt, brush, note_rect.center_x(), note_rect.top + 1.0, 6.0, border_col, 1.0);
+        let note_shadow = RectF::new(
+            preview_note.left,
+            preview_note.top + 4.0,
+            preview_note.right,
+            preview_note.bottom + 4.0,
+        );
+        fill_round_rect(rt, brush, note_shadow, 11.0, rgba(0, 0, 0, 0.14 * alpha));
+        fill_round_rect(rt, brush, preview_note, 11.0, paper_col);
+        stroke_round_rect(rt, brush, preview_note, 11.0, border_col, border_w);
+        fill_circle(rt, brush, preview_note.center_x(), preview_note.top + 1.0, 5.5, pin_col);
+        stroke_circle(rt, brush, preview_note.center_x(), preview_note.top + 1.0, 5.5, border_col, 1.0);
 
         let ink = rgba(0x2B, 0x2B, 0x2B, alpha.max(0.45));
         self.draw_text(
@@ -1742,38 +1786,63 @@ impl D2dManagerRenderer {
             brush,
             "Ghi chú mẫu",
             &self.formats.ui_semibold,
-            RectF::new(note_rect.left + 12.0, note_rect.top + 16.0, note_rect.right - 12.0, note_rect.top + 36.0),
+            RectF::new(
+                preview_note.left + 10.0,
+                preview_note.top + 12.0,
+                preview_note.right - 10.0,
+                (preview_note.top + 32.0).min(preview_note.bottom - 4.0),
+            ),
             ink,
         );
-        self.draw_text(
-            rt,
-            brush,
-            "Viền & độ mờ cập nhật theo thời gian thực.",
-            &self.formats.ui_small,
-            RectF::new(note_rect.left + 12.0, note_rect.top + 38.0, note_rect.right - 12.0, note_rect.bottom - 14.0),
-            rgba(0x3A, 0x3A, 0x3A, alpha.max(0.4)),
-        );
+        if preview_note.height() > 54.0 {
+            self.draw_text(
+                rt,
+                brush,
+                "Cỡ, viền & độ mờ cập nhật trực tiếp.",
+                &self.formats.ui_small,
+                RectF::new(
+                    preview_note.left + 10.0,
+                    preview_note.top + 32.0,
+                    preview_note.right - 10.0,
+                    preview_note.bottom - 8.0,
+                ),
+                rgba(0x3A, 0x3A, 0x3A, alpha.max(0.4)),
+            );
+        }
 
-        // Miniature floating bubble beside/below the note
+        // Miniature floating bubble beside/below the note (redesigned minimalist sticky-note badge)
         if bubble_rect.width() > 20.0 {
             let bcx = bubble_rect.center_x();
             let bcy = bubble_rect.center_y();
             let br = bubble_rect.width() * 0.5;
-            fill_circle(rt, brush, bcx, bcy + 2.0, br, rgba(0, 0, 0, 0.12));
+            fill_circle(rt, brush, bcx, bcy + 2.0, br, rgba(0, 0, 0, 0.14));
             fill_circle(rt, brush, bcx, bcy, br, paper_col);
-            stroke_circle(rt, brush, bcx, bcy, br, border_col, border_w);
-            let lsz = bubble_rect.width() * 0.56;
-            self.draw_logo_bitmap(
-                rt,
-                brush,
-                logo,
-                RectF::from_xywh(bcx - lsz * 0.5, bcy - lsz * 0.5, lsz, lsz),
-            );
+            stroke_circle(rt, brush, bcx, bcy, br - 0.5, border_col, 1.0);
+            stroke_circle(rt, brush, bcx, bcy, (br - 2.0).max(2.0), rgba(255, 255, 255, 0.55 * alpha), 1.0);
+
+            // Clean tiny rounded sticky-note glyph centered in the bubble
+            let gw = br * 0.92;
+            let gh = br * 0.92;
+            let gx = bcx - gw * 0.5;
+            let gy = bcy - gh * 0.5;
+            let glyph = RectF::from_xywh(gx, gy, gw, gh);
+            fill_round_rect(rt, brush, glyph, 4.0, rgba(255, 255, 255, 0.88 * alpha));
+            stroke_round_rect(rt, brush, glyph, 4.0, with_alpha(pin_col, 0.85 * alpha), 1.1);
+            // Tiny accent header bar
+            let hdr = RectF::from_xywh(gx + 2.0, gy + 2.0, gw - 4.0, (gh * 0.24).max(3.0));
+            fill_round_rect(rt, brush, hdr, 2.0, with_alpha(pin_col, 0.92 * alpha));
+            // Two minimalist text lines
+            let line_col = rgba(0x5A, 0x52, 0x45, 0.55 * alpha);
+            let l1_y = gy + gh * 0.52;
+            let l2_y = gy + gh * 0.72;
+            draw_line(rt, brush, gx + 4.0, l1_y, gx + gw - 4.0, l1_y, line_col, 1.4, Some(&self.round_stroke));
+            draw_line(rt, brush, gx + 4.0, l2_y, gx + gw * 0.68, l2_y, line_col, 1.4, Some(&self.round_stroke));
+
             if panel.height() > 240.0 {
                 self.draw_text(
                     rt,
                     brush,
-                    &format!("{} × {}", settings.default_width, settings.default_height),
+                    &format!("{} × {} px", settings.default_width, settings.default_height),
                     &self.formats.ui_small,
                     RectF::new(bubble_rect.right + 12.0, bcy - 8.0, doc.right - 10.0, bcy + 12.0),
                     pal.text_secondary,
@@ -2677,11 +2746,141 @@ impl D2dManagerRenderer {
         pressed: &ManagerHit,
         pal: &UiPalette,
     ) {
+        if let Some(menu) = &overlay.context_menu {
+            self.draw_context_menu(rt, brush, menu, hover, pressed, pal);
+        }
         if let Some(modal) = &overlay.confirm_modal {
             self.draw_confirm_modal(rt, brush, modal, hover, pressed, pal);
         }
         if let Some(toast) = &overlay.toast {
             self.draw_toast(rt, brush, toast, hover, pressed, pal);
+        }
+    }
+
+    fn draw_context_menu(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        menu: &ContextMenuRenderState<'_>,
+        hover: &ManagerHit,
+        pressed: &ManagerHit,
+        pal: &UiPalette,
+    ) {
+        let card = menu.layout.card;
+        let radius = 10.0;
+
+        // Soft layered elevation shadow.
+        let s1 = RectF::from_xywh(card.left - 1.5, card.top + 6.0, card.width() + 3.0, card.height() + 2.0);
+        let s2 = RectF::from_xywh(card.left, card.top + 2.0, card.width(), card.height());
+        fill_round_rect(rt, brush, s1, radius + 1.5, rgba(0, 0, 0, if pal.is_dark { 0.42 } else { 0.14 }));
+        fill_round_rect(rt, brush, s2, radius, rgba(0, 0, 0, if pal.is_dark { 0.24 } else { 0.07 }));
+
+        let surface = if pal.is_dark { rgb(0x2C, 0x2C, 0x2F) } else { rgb(0xFF, 0xFF, 0xFF) };
+        fill_round_rect(rt, brush, card, radius, surface);
+        stroke_round_rect(rt, brush, card, radius, pal.border_subtle, 1.0);
+        draw_line(
+            rt,
+            brush,
+            card.left + radius,
+            card.top + 1.0,
+            card.right - radius,
+            card.top + 1.0,
+            pal.specular_top,
+            1.0,
+            None,
+        );
+
+        if let Some(sep_y) = menu.layout.separator_y {
+            draw_line(
+                rt,
+                brush,
+                card.left + 10.0,
+                sep_y,
+                card.right - 10.0,
+                sep_y,
+                pal.border_hairline,
+                1.0,
+                None,
+            );
+        }
+
+        let danger_fg = if pal.is_dark {
+            rgb(0xFF, 0x69, 0x61)
+        } else {
+            rgb(0xDC, 0x26, 0x26)
+        };
+        let danger_hover_bg = if pal.is_dark {
+            rgba(255, 69, 58, 0.20)
+        } else {
+            rgba(220, 38, 38, 0.10)
+        };
+        let danger_press_bg = if pal.is_dark {
+            rgba(255, 69, 58, 0.30)
+        } else {
+            rgba(220, 38, 38, 0.16)
+        };
+
+        for (idx, (item, rect)) in menu.items.iter().zip(menu.layout.item_rects.iter()).enumerate() {
+            let is_hover = *hover == ManagerHit::ContextMenuItem(idx);
+            let is_press = *pressed == ManagerHit::ContextMenuItem(idx);
+            if is_press {
+                fill_round_rect(
+                    rt,
+                    brush,
+                    *rect,
+                    6.5,
+                    if item.destructive { danger_press_bg } else { pal.bg_press },
+                );
+            } else if is_hover {
+                fill_round_rect(
+                    rt,
+                    brush,
+                    *rect,
+                    6.5,
+                    if item.destructive { danger_hover_bg } else { pal.bg_hover },
+                );
+            }
+
+            let fg = if item.destructive {
+                danger_fg
+            } else {
+                pal.text_primary
+            };
+            let icon_fg = if item.destructive {
+                danger_fg
+            } else if is_hover {
+                pal.text_primary
+            } else {
+                pal.text_secondary
+            };
+
+            let icx = rect.left + 15.0;
+            let icy = rect.center_y();
+            match item.icon {
+                ContextMenuIcon::Open => {
+                    // Minimal open-window square + diagonal arrow.
+                    let bx = RectF::from_xywh(icx - 5.2, icy - 4.4, 9.6, 9.6);
+                    stroke_round_rect(rt, brush, bx, 2.0, icon_fg, 1.3);
+                    draw_line(rt, brush, icx - 1.0, icy + 1.0, icx + 4.4, icy - 4.4, icon_fg, 1.35, Some(&self.round_stroke));
+                    draw_line(rt, brush, icx + 1.2, icy - 4.4, icx + 4.4, icy - 4.4, icon_fg, 1.35, Some(&self.round_stroke));
+                    draw_line(rt, brush, icx + 4.4, icy - 4.4, icx + 4.4, icy - 1.2, icon_fg, 1.35, Some(&self.round_stroke));
+                }
+                ContextMenuIcon::Bubble => {
+                    // Minimal circular bubble badge icon.
+                    stroke_circle(rt, brush, icx, icy, 5.4, icon_fg, 1.3);
+                    fill_circle(rt, brush, icx, icy, 2.1, icon_fg);
+                }
+                ContextMenuIcon::Delete => {
+                    let lid_y = icy - 3.6;
+                    draw_line(rt, brush, icx - 5.0, lid_y, icx + 5.0, lid_y, icon_fg, 1.3, Some(&self.round_stroke));
+                    draw_line(rt, brush, icx - 2.0, lid_y - 2.0, icx + 2.0, lid_y - 2.0, icon_fg, 1.3, Some(&self.round_stroke));
+                    let bin = RectF::from_xywh(icx - 3.7, lid_y + 1.1, 7.4, 7.4);
+                    stroke_round_rect(rt, brush, bin, 1.4, icon_fg, 1.25);
+                }
+            }
+
+            let label_rect = RectF::new(rect.left + 30.0, rect.top, rect.right - 8.0, rect.bottom);
+            self.draw_text(rt, brush, item.label, &self.formats.ui_medium, label_rect, fg);
         }
     }
 

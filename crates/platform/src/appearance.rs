@@ -1,14 +1,19 @@
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, REG_DWORD, REG_VALUE_TYPE, RegCloseKey,
     RegOpenKeyExW, RegQueryValueExW,
 };
-use windows::core::PCWSTR;
+use windows::core::{PCSTR, PCWSTR, w};
 
 use crate::to_wide_null;
 
 const PERSONALIZE_SUBKEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
+const UXTHEME_ORDINAL_SET_PREFERRED_APP_MODE: usize = 135;
+const UXTHEME_ORDINAL_FLUSH_MENU_THEMES: usize = 136;
+const PREFERRED_APP_MODE_FORCE_DARK: i32 = 2;
+const PREFERRED_APP_MODE_FORCE_LIGHT: i32 = 1;
 
 struct OwnedHKey(HKEY);
 
@@ -30,6 +35,46 @@ pub(crate) fn parse_apps_use_light_theme(value_type: REG_VALUE_TYPE, data: &[u8]
     }
     let val = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
     Some(val == 0)
+}
+
+/// Synchronizes native Win32 popup menus (tray icon & floating note menus) with Light/Dark mode
+/// via Windows 10 1903+ / Windows 11 `uxtheme.dll` ordinals 135 and 136.
+pub fn apply_preferred_app_theme(is_dark: bool) {
+    // SAFETY: `uxtheme.dll` is a standard Windows system DLL; `GetModuleHandleW` returns a
+    // borrowed handle without incrementing refcount, and `LoadLibraryW` loads it for the process
+    // lifetime if absent.
+    let module = unsafe {
+        GetModuleHandleW(w!("uxtheme.dll")).or_else(|_| LoadLibraryW(w!("uxtheme.dll")))
+    };
+    let Ok(hmod) = module else {
+        return;
+    };
+
+    type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemesFn = unsafe extern "system" fn();
+
+    // SAFETY: Ordinals 135 (`SetPreferredAppMode`) and 136 (`FlushMenuThemes`) match the documented
+    // Win10 1903+ / Win11 `uxtheme.dll` ABI; `PCSTR` carries an integer ordinal (MAKEINTRESOURCEA).
+    unsafe {
+        if let Some(proc) = GetProcAddress(
+            hmod,
+            PCSTR(UXTHEME_ORDINAL_SET_PREFERRED_APP_MODE as *const u8),
+        ) {
+            let set_mode: SetPreferredAppModeFn = std::mem::transmute(proc);
+            let mode = if is_dark {
+                PREFERRED_APP_MODE_FORCE_DARK
+            } else {
+                PREFERRED_APP_MODE_FORCE_LIGHT
+            };
+            let _ = set_mode(mode);
+        }
+        if let Some(proc) =
+            GetProcAddress(hmod, PCSTR(UXTHEME_ORDINAL_FLUSH_MENU_THEMES as *const u8))
+        {
+            let flush: FlushMenuThemesFn = std::mem::transmute(proc);
+            flush();
+        }
+    }
 }
 
 /// Returns `true` when Windows user preferences specify Dark Mode for apps.
