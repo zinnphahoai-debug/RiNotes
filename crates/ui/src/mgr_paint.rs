@@ -1,5 +1,5 @@
 use rinotes_core::model::Visibility;
-use rinotes_core::settings::AppSettings;
+use rinotes_core::settings::{AppSettings, opacity_to_percent, opacity_to_ratio};
 use windows::Foundation::Numerics::Vector2;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -61,7 +61,7 @@ const DOT_ROLLED: D2D1_COLOR_F = rgb(0xE3, 0x74, 0x00);
 const DOT_BUBBLE: D2D1_COLOR_F = rgb(0x1A, 0x73, 0xE8);
 const DOT_HIDDEN: D2D1_COLOR_F = rgb(0x80, 0x86, 0x8B);
 
-const ROADMAP_PILLS: [&str; 3] = ["Hình dạng giấy", "Độ trong suốt", "Checklist"];
+const ROADMAP_PILLS: [&str; 2] = ["Hình dạng giấy", "Checklist"];
 
 const fn rgb(r: u8, g: u8, b: u8) -> D2D1_COLOR_F {
     D2D1_COLOR_F {
@@ -1398,6 +1398,34 @@ impl D2dManagerRenderer {
             state,
         );
 
+        draw_line(
+            rt,
+            brush,
+            layout.defaults_card_rect.left + 16.0,
+            layout.opacity_section_divider_y,
+            layout.defaults_card_rect.right - 16.0,
+            layout.opacity_section_divider_y,
+            BORDER_HAIRLINE,
+            1.0,
+            None,
+        );
+
+        let left_x = layout.defaults_card_rect.left + 16.0;
+        let left_max_x = (layout.opacity_slider_track.left - 14.0).max(left_x + 40.0);
+        self.draw_text(
+            rt,
+            brush,
+            "Màu mặc định",
+            &self.formats.ui_small,
+            RectF::new(
+                left_x,
+                layout.opacity_section_divider_y + 8.0,
+                left_max_x,
+                layout.opacity_section_divider_y + 26.0,
+            ),
+            TEXT_MUTED,
+        );
+
         for (theme_id, rect) in &layout.theme_swatches {
             let colors = sticky_card_colors(theme_id);
             let selected = state.settings.default_style.theme == *theme_id;
@@ -1436,6 +1464,45 @@ impl D2dManagerRenderer {
                 self.draw_checkmark(rt, brush, rect.center_x(), rect.center_y() + 2.0, 5.0, TEXT_PRIMARY);
             }
         }
+
+        let opacity_pct = opacity_to_percent(state.settings.default_style.opacity);
+        let opacity_label = format!("Độ trong suốt mặc định: {opacity_pct}%");
+        self.draw_text(
+            rt,
+            brush,
+            &opacity_label,
+            &self.formats.ui_regular,
+            RectF::new(
+                left_x,
+                layout.defaults_card_rect.top + 218.0,
+                left_max_x,
+                layout.defaults_card_rect.top + 236.0,
+            ),
+            TEXT_BODY,
+        );
+        self.draw_text(
+            rt,
+            brush,
+            "Kéo thanh dọc hoặc cuộn chuột",
+            &self.formats.ui_small,
+            RectF::new(
+                left_x,
+                layout.defaults_card_rect.top + 237.0,
+                left_max_x,
+                layout.defaults_card_rect.top + 255.0,
+            ),
+            TEXT_MUTED,
+        );
+
+        let slider_active = *state.hover == ManagerHit::SettingOpacitySlider
+            || *state.pressed == ManagerHit::SettingOpacitySlider;
+        self.draw_vertical_opacity_slider(
+            rt,
+            brush,
+            layout.opacity_slider_track,
+            state.settings.default_style.opacity,
+            slider_active,
+        );
 
         // Card 4: Lưu trữ & Lộ trình.
         self.draw_settings_card(rt, brush, layout.storage_card_rect, "Lưu trữ & Lộ trình");
@@ -1505,6 +1572,65 @@ impl D2dManagerRenderer {
             rect.left + 3.0 + thumb_r
         };
         fill_circle(rt, brush, thumb_x, rect.center_y(), thumb_r, BG_SURFACE);
+    }
+
+    fn draw_vertical_opacity_slider(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        track: RectF,
+        opacity: u8,
+        active: bool,
+    ) {
+        let radius = track.width() * 0.5;
+        fill_round_rect(rt, brush, track, radius, BG_SEARCH);
+        stroke_round_rect(
+            rt,
+            brush,
+            track,
+            radius,
+            if active {
+                ACCENT_AMBER_ACTIVE
+            } else {
+                BORDER_SUBTLE
+            },
+            if active { 1.6 } else { 1.0 },
+        );
+
+        let pad = 3.0_f32;
+        let inner_left = track.left + pad;
+        let inner_right = (track.right - pad).max(inner_left + 1.0);
+        let inner_top = track.top + pad;
+        let inner_bottom = (track.bottom - pad).max(inner_top + 1.0);
+        let inner_w = inner_right - inner_left;
+        let inner_h = inner_bottom - inner_top;
+        let inner_r = inner_w * 0.5;
+
+        let ratio = opacity_to_ratio(opacity);
+        let fill_h =
+            (inner_w + (inner_h - inner_w).max(0.0) * ratio).clamp(inner_w.min(inner_h), inner_h);
+        let fill_rc = RectF::new(inner_left, inner_bottom - fill_h, inner_right, inner_bottom);
+        fill_round_rect(
+            rt,
+            brush,
+            fill_rc,
+            inner_r,
+            if active {
+                ACCENT_AMBER_ACTIVE
+            } else {
+                ACCENT_AMBER
+            },
+        );
+
+        // Phone-volume-style horizontal grip notch near the top of the active bar.
+        let grip_w = (inner_w * 0.52).max(10.0);
+        let grip_h = 3.0_f32;
+        let grip_left = inner_left + (inner_w - grip_w) * 0.5;
+        let grip_top = (fill_rc.top + 8.0).min(fill_rc.bottom - grip_h - 6.0);
+        if grip_top > inner_top + 2.0 {
+            let grip_rc = RectF::from_xywh(grip_left, grip_top, grip_w, grip_h);
+            fill_round_rect(rt, brush, grip_rc, grip_h * 0.5, rgba(0xFF, 0xFF, 0xFF, 0.88));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

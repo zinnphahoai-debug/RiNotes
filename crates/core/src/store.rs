@@ -91,6 +91,20 @@ impl NoteCollection {
         true
     }
 
+    /// Updates a note's opacity (clamped to `MIN_OPACITY..=255`). Returns `false` if missing or unchanged.
+    pub fn update_opacity(&mut self, id: &str, opacity: u8, now: i64) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        let clamped = opacity.clamp(crate::settings::MIN_OPACITY, u8::MAX);
+        if note.style.opacity == clamped {
+            return false;
+        }
+        note.style.opacity = clamped;
+        note.updated_at = now;
+        true
+    }
+
     /// Updates note geometry. While a note is `Bubble`, only `x` and `y` are updated so the
     /// saved expanded `width` and `height` are preserved. While `RolledUp`, only `x`, `y`, and
     /// `width` are updated so the saved expanded `height` is preserved.
@@ -501,5 +515,26 @@ mod tests {
             store.get("b1").unwrap().rect,
             sample_rect(250, 380, 310, 290)
         );
+    }
+
+    #[test]
+    fn update_opacity_clamps_and_skips_unchanged_or_missing() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+        store.create_note("n1".into(), sample_rect(0, 0, 280, 260), 100, &settings);
+
+        assert!(!store.update_opacity("missing", 180, 150));
+        assert!(!store.update_opacity("n1", 255, 150));
+        assert!(store.update_opacity("n1", 180, 200));
+        assert_eq!(store.get("n1").unwrap().style.opacity, 180);
+        assert_eq!(store.get("n1").unwrap().updated_at, 200);
+
+        assert!(store.update_opacity("n1", 10, 250));
+        assert_eq!(
+            store.get("n1").unwrap().style.opacity,
+            crate::settings::MIN_OPACITY
+        );
+        assert_eq!(store.get("n1").unwrap().updated_at, 250);
+        assert!(!store.update_opacity("n1", 5, 300));
     }
 }

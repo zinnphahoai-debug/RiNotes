@@ -202,6 +202,7 @@ pub enum HitZone {
     None,
     Interior,
     Drag,
+    OpacityButton,
     RollUpButton,
     HideButton,
     ResizeLeft,
@@ -226,6 +227,7 @@ pub struct NoteLayoutMetrics {
     pub pin_rect: RectI,
     pub card_rect: RectI,
     pub drag_strip_rect: RectI,
+    pub opacity_btn_rect: RectI,
     pub roll_up_btn_rect: RectI,
     pub hide_btn_rect: RectI,
     pub editor_rect: RectI,
@@ -295,6 +297,14 @@ pub fn compute_note_layout(
         bottom: hide_btn_rect.bottom,
     };
 
+    let opacity_right = (roll_up_btn_rect.left - btn_gap).max(card_rect.left);
+    let opacity_btn_rect = RectI {
+        left: (opacity_right - btn_size).max(card_rect.left),
+        top: hide_btn_rect.top,
+        right: opacity_right,
+        bottom: hide_btn_rect.bottom,
+    };
+
     let drag_bottom = if rolled_up {
         card_rect.bottom
     } else {
@@ -346,6 +356,7 @@ pub fn compute_note_layout(
         pin_rect,
         card_rect,
         drag_strip_rect,
+        opacity_btn_rect,
         roll_up_btn_rect,
         hide_btn_rect,
         editor_rect,
@@ -360,6 +371,9 @@ pub fn hit_test_note(layout: &NoteLayoutMetrics, x: i32, y: i32, rolled_up: bool
     }
     if layout.roll_up_btn_rect.contains(x, y) {
         return HitZone::RollUpButton;
+    }
+    if layout.opacity_btn_rect.contains(x, y) {
+        return HitZone::OpacityButton;
     }
     if layout.pin_rect.contains(x, y) {
         return HitZone::Drag;
@@ -405,7 +419,7 @@ pub fn hit_test_note(layout: &NoteLayoutMetrics, x: i32, y: i32, rolled_up: bool
 pub fn is_hover_reveal_zone(zone: HitZone) -> bool {
     matches!(
         zone,
-        HitZone::Drag | HitZone::RollUpButton | HitZone::HideButton
+        HitZone::Drag | HitZone::OpacityButton | HitZone::RollUpButton | HitZone::HideButton
     )
 }
 
@@ -715,7 +729,7 @@ fn paint_rolled_up_title(hdc: HDC, layout: &NoteLayoutMetrics, title: &str) {
     let _font_guard = SelectedGdiObject::select(hdc, font.0.into());
 
     let text_left = layout.card_rect.left + layout.border_thickness + scale_dip(10, layout.dpi);
-    let text_right = (layout.roll_up_btn_rect.left - scale_dip(4, layout.dpi)).max(text_left);
+    let text_right = (layout.opacity_btn_rect.left - scale_dip(4, layout.dpi)).max(text_left);
     let text_top = (layout.pin_rect.bottom - scale_dip(2, layout.dpi)).max(layout.card_rect.top);
     let text_bottom = (layout.card_rect.bottom - layout.border_thickness).max(text_top);
     let mut text_rc = RectI {
@@ -764,6 +778,7 @@ fn paint_hover_buttons(
     let pill_radius = scale_dip(4, layout.dpi);
 
     for (rect, zone) in [
+        (layout.opacity_btn_rect, HitZone::OpacityButton),
         (layout.roll_up_btn_rect, HitZone::RollUpButton),
         (layout.hide_btn_rect, HitZone::HideButton),
     ] {
@@ -791,7 +806,47 @@ fn paint_hover_buttons(
         let cy = (rect.top + rect.bottom) / 2;
         let half = (rect.width().min(rect.height()) / 5).max(2);
 
-        if zone == HitZone::RollUpButton {
+        if zone == HitZone::OpacityButton {
+            // Minimal vertical volume-bar glyph representing "Độ trong suốt".
+            let bar_w = scale_dip(6, layout.dpi).max(4);
+            let bar_h = scale_dip(12, layout.dpi).max(8);
+            let left = cx - bar_w / 2;
+            let top = cy - bar_h / 2;
+            let right = left + bar_w;
+            let bottom = top + bar_h;
+            let bar_r = bar_w;
+            {
+                let _brush_guard = SelectedGdiObject::select(hdc, null_brush);
+                let _pen_guard = SelectedGdiObject::select(hdc, glyph_pen.0.into());
+                // SAFETY: `hdc` is valid with `null_brush` and `glyph_pen` selected.
+                unsafe {
+                    let _ = RoundRect(hdc, left, top, right, bottom, bar_r, bar_r);
+                }
+            }
+            let fill_top = top + (bar_h * 45) / 100;
+            let fill_rc = RECT {
+                left: left + stroke,
+                top: fill_top,
+                right: (right - stroke).max(left + stroke + 1),
+                bottom: (bottom - stroke).max(fill_top + 1),
+            };
+            {
+                let _brush_guard = SelectedGdiObject::select(hdc, dot_brush.0.into());
+                let _pen_guard = SelectedGdiObject::select(hdc, null_pen);
+                // SAFETY: `hdc` is valid with `dot_brush` and `null_pen` selected.
+                unsafe {
+                    let _ = RoundRect(
+                        hdc,
+                        fill_rc.left,
+                        fill_rc.top,
+                        fill_rc.right,
+                        fill_rc.bottom,
+                        bar_r,
+                        bar_r,
+                    );
+                }
+            }
+        } else if zone == HitZone::RollUpButton {
             // Minimal circle-bubble glyph representing "Thu thành bong bóng".
             let r = half.max(3);
             {
@@ -1041,6 +1096,17 @@ mod tests {
             ),
             HitZone::RollUpButton
         );
+        assert_eq!(
+            hit_test_note(
+                &layout,
+                layout.opacity_btn_rect.left + 1,
+                layout.opacity_btn_rect.top + 1,
+                false
+            ),
+            HitZone::OpacityButton
+        );
+        assert!(is_hover_reveal_zone(HitZone::OpacityButton));
+        assert!(layout.opacity_btn_rect.left >= layout.pin_rect.right);
 
         // Transparent corners beside pin -> None.
         assert_eq!(hit_test_note(&layout, 0, 0, false), HitZone::None);

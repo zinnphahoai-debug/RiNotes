@@ -66,6 +66,7 @@ const CMD_COLLAPSE_BUBBLE: usize = 2;
 const CMD_HIDE_NOTE: usize = 3;
 const CMD_OPEN_MANAGER: usize = 4;
 const CMD_EXPAND_BUBBLE: usize = 5;
+const CMD_OPACITY: usize = 6;
 const BUBBLE_DRAG_THRESHOLD_PX: i32 = 5;
 
 static RICHEDIT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
@@ -83,6 +84,7 @@ pub enum NoteUiEvent {
     FocusLost { id: NoteId },
     CollapseToBubble { id: NoteId },
     ExpandFromBubble { id: NoteId },
+    OpenOpacityPopup { id: NoteId, anchor_pt: Option<(i32, i32)> },
     HideRequested { id: NoteId },
     NewNoteFrom { id: NoteId },
     OpenManager,
@@ -910,12 +912,14 @@ fn show_context_menu(hwnd: HWND) {
 
     if visibility == Visibility::Bubble {
         if !append_menu_item(menu.get(), CMD_EXPAND_BUBBLE, "Mở rộng ghi chú")
+            || !append_menu_item(menu.get(), CMD_OPACITY, "Độ trong suốt...")
             || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn hẳn")
             || !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
         {
             return;
         }
     } else if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
+        || !append_menu_item(menu.get(), CMD_OPACITY, "Độ trong suốt...")
         || !append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng")
         || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn ghi chú")
     {
@@ -961,6 +965,10 @@ fn show_context_menu(hwnd: HWND) {
     match cmd.0 as usize {
         CMD_EXPAND_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::ExpandFromBubble { id }),
         CMD_NEW_NOTE => emit_event(hwnd, |id| NoteUiEvent::NewNoteFrom { id }),
+        CMD_OPACITY => emit_event(hwnd, |id| NoteUiEvent::OpenOpacityPopup {
+            id,
+            anchor_pt: Some((pt.x, pt.y)),
+        }),
         CMD_COLLAPSE_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::CollapseToBubble { id }),
         CMD_HIDE_NOTE => emit_event(hwnd, |id| NoteUiEvent::HideRequested { id }),
         CMD_OPEN_MANAGER => emit_event(hwnd, |_| NoteUiEvent::OpenManager),
@@ -1091,7 +1099,10 @@ fn normalize_to_crlf(text: &str) -> String {
 fn hit_zone_to_ht(zone: HitZone) -> isize {
     match zone {
         HitZone::None => HTTRANSPARENT as isize,
-        HitZone::Interior | HitZone::RollUpButton | HitZone::HideButton => HTCLIENT as isize,
+        HitZone::Interior
+        | HitZone::OpacityButton
+        | HitZone::RollUpButton
+        | HitZone::HideButton => HTCLIENT as isize,
         HitZone::Drag => HTCAPTION as isize,
         HitZone::ResizeLeft => HTLEFT as isize,
         HitZone::ResizeRight => HTRIGHT as isize,
@@ -1350,7 +1361,10 @@ unsafe extern "system" fn note_wnd_proc(
                     y,
                     inner.visibility == Visibility::RolledUp,
                 );
-                if matches!(zone, HitZone::RollUpButton | HitZone::HideButton) {
+                if matches!(
+                    zone,
+                    HitZone::OpacityButton | HitZone::RollUpButton | HitZone::HideButton
+                ) {
                     inner.pressed_button = Some(zone);
                     Some(zone)
                 } else {
@@ -1417,6 +1431,12 @@ unsafe extern "system" fn note_wnd_proc(
                 }
                 if pressed == released_zone {
                     match pressed {
+                        HitZone::OpacityButton => {
+                            emit_event(hwnd, |id| NoteUiEvent::OpenOpacityPopup {
+                                id,
+                                anchor_pt: None,
+                            });
+                        }
                         HitZone::HideButton => {
                             emit_event(hwnd, |id| NoteUiEvent::HideRequested { id });
                         }

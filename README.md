@@ -35,7 +35,8 @@ RiNotes/
     ├── platform/       # Dịch vụ Win32: lưu file nguyên tử + di trú AppData, single-instance, màn hình/cửa sổ, startup registry, khay hệ thống
     ├── ui/             # Giao diện Win32: tờ note nổi có ghim (GDI + RichEdit) & Quản lý/Cài đặt khóa kích thước (Direct2D + DirectWrite)
     ├── app/            # File thực thi mỏng + build.rs nhúng icon & VERSIONINFO
-    └── setup/          # Bộ cài đặt/gỡ cài đặt 1 file thuần Rust (tạo Desktop/Start Menu shortcut, Uninstall registry)
+    ├── setup/          # Bộ cài đặt/gỡ cài đặt 1 file thuần Rust (tạo Desktop/Start Menu shortcut, Uninstall registry)
+    └── winres/         # Tiện ích build dùng chung tạo tài nguyên Win32 .res (icon + VS_VERSIONINFO)
 ```
 
 ## Tự biên dịch & đóng gói từ mã nguồn

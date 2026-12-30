@@ -39,6 +39,7 @@ dependencies = [
  "rinotes-core",
  "rinotes-platform",
  "rinotes-ui",
+ "rinotes-winres",
  "windows",
 ]
 
@@ -64,6 +65,7 @@ dependencies = [
 name = "rinotes-setup"
 version = "0.2.0"
 dependencies = [
+ "rinotes-winres",
  "windows",
 ]
 
@@ -75,6 +77,10 @@ dependencies = [
  "rinotes-platform",
  "windows",
 ]
+
+[[package]]
+name = "rinotes-winres"
+version = "0.2.0"
 
 [[package]]
 name = "serde"

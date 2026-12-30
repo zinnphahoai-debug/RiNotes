@@ -6,7 +6,9 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rinotes_core::model::{Note, NoteId, Visibility};
-use rinotes_core::settings::{AppSettings, MAX_AUTO_HIDE_MINUTES, MIN_AUTO_HIDE_MINUTES};
+use rinotes_core::settings::{
+    AppSettings, MAX_AUTO_HIDE_MINUTES, MIN_AUTO_HIDE_MINUTES, step_opacity,
+};
 use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
 use rinotes_platform::monitors::enumerate_monitor_work_areas;
 use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHIcon, OwnedHMenu};
@@ -46,6 +48,7 @@ use windows::core::{PCWSTR, w};
 use crate::mgr_layout::{
     ManagerHit, ManagerTab, NotesViewLayout, RectF, SettingsViewLayout, VisibilityFilter,
     compute_notes_view, compute_settings_view, hit_test_notes, hit_test_settings,
+    opacity_from_vertical_slider,
 };
 use crate::mgr_paint::{D2dManagerRenderer, NotesRenderState, SettingsRenderState};
 use crate::theme::{create_ui_font, rgb_colorref, scale_dip};
@@ -131,6 +134,8 @@ struct ManagerInner {
     pressed: ManagerHit,
     dragging_scrollbar: bool,
     scrollbar_grab_offset_dip: f32,
+    dragging_opacity_slider: bool,
+    opacity_drag_initial: Option<u8>,
     tracking_mouse: bool,
     show_saved_badge: bool,
 }
@@ -222,6 +227,8 @@ impl ManagerWindow {
                 pressed: ManagerHit::None,
                 dragging_scrollbar: false,
                 scrollbar_grab_offset_dip: 0.0,
+                dragging_opacity_slider: false,
+                opacity_drag_initial: None,
                 tracking_mouse: false,
                 show_saved_badge: false,
             }),
@@ -1074,6 +1081,10 @@ fn append_menu_separator(menu: windows::Win32::UI::WindowsAndMessaging::HMENU) -
     unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) }.ok()
 }
 
+fn can_collapse_to_bubble(visibility: Visibility) -> bool {
+    matches!(visibility, Visibility::Expanded | Visibility::RolledUp)
+}
+
 fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
     let visibility = window_state(hwnd).and_then(|state| {
         let mut inner = state.inner.borrow_mut();
@@ -1097,7 +1108,7 @@ fn show_card_context_menu(hwnd: HWND, note_id: NoteId, screen_pt: POINT) {
     if append_menu_item(menu.get(), CMD_OPEN, "Mở / Đưa lên trước").is_none() {
         return;
     }
-    if visibility == Visibility::Expanded
+    if can_collapse_to_bubble(visibility)
         && append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng").is_none()
     {
         return;
@@ -1306,6 +1317,7 @@ fn dispatch_hit_action(hwnd: HWND, hit: ManagerHit) {
                 s.default_style.theme = theme;
             });
         }
+        ManagerHit::SettingOpacitySlider => {}
     }
 }
 
@@ -1532,6 +1544,29 @@ fn handle_lbutton_down(hwnd: HWND, lparam: LPARAM) -> LRESULT {
                     max_scroll,
                 );
                 set_active_scroll(hwnd, tab, new_scroll);
+                invalidate(hwnd);
+            }
+            return LRESULT(0);
+        }
+        ManagerHit::SettingOpacitySlider => {
+            // SAFETY: Blur any focused search edit before dragging the opacity slider.
+            unsafe {
+                let _ = SetFocus(Some(hwnd));
+            }
+            if let Some(layout) = compute_current_settings_layout(hwnd) {
+                let next_opacity = opacity_from_vertical_slider(dip_y, layout.opacity_slider_track);
+                if let Some(state) = window_state(hwnd) {
+                    let mut inner = state.inner.borrow_mut();
+                    inner.dragging_opacity_slider = true;
+                    inner.opacity_drag_initial = Some(inner.settings.default_style.opacity);
+                    inner.settings.default_style.opacity = next_opacity;
+                    inner.pressed = ManagerHit::SettingOpacitySlider;
+                    inner.hovered = ManagerHit::SettingOpacitySlider;
+                }
+                // SAFETY: Captures drag until `WM_LBUTTONUP` / `WM_CAPTURECHANGED`.
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
                 invalidate(hwnd);
             }
             return LRESULT(0);
@@ -1790,7 +1825,8 @@ unsafe extern "system" fn manager_wnd_proc(
                     | ManagerHit::SettingWidthPlus
                     | ManagerHit::SettingHeightMinus
                     | ManagerHit::SettingHeightPlus
-                    | ManagerHit::SettingTheme(_) => IDC_HAND,
+                    | ManagerHit::SettingTheme(_)
+                    | ManagerHit::SettingOpacitySlider => IDC_HAND,
                     ManagerHit::None | ManagerHit::ScrollbarTrack => IDC_ARROW,
                 };
                 // SAFETY: Loading a standard system cursor and applying it during `WM_SETCURSOR`.
@@ -1811,6 +1847,28 @@ unsafe extern "system" fn manager_wnd_proc(
             let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
             let dip_x = px_to_dip(px_x, dpi);
             let dip_y = px_to_dip(px_y, dpi);
+
+            let dragging_opacity =
+                window_state(hwnd).is_some_and(|s| s.inner.borrow().dragging_opacity_slider);
+            if dragging_opacity {
+                if let Some(layout) = compute_current_settings_layout(hwnd) {
+                    let next_opacity =
+                        opacity_from_vertical_slider(dip_y, layout.opacity_slider_track);
+                    let changed = window_state(hwnd).is_some_and(|s| {
+                        let mut inner = s.inner.borrow_mut();
+                        if inner.settings.default_style.opacity != next_opacity {
+                            inner.settings.default_style.opacity = next_opacity;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if changed {
+                        invalidate(hwnd);
+                    }
+                }
+                return LRESULT(0);
+            }
 
             let drag_offset = window_state(hwnd).and_then(|s| {
                 let inner = s.inner.borrow();
@@ -1855,6 +1913,24 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
+            let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
+            let (sx, sy) = lparam_point_signed(lparam);
+            let mut client_pt = POINT { x: sx, y: sy };
+            // SAFETY: `hwnd` is valid and `client_pt` is writable stack storage.
+            let mapped = unsafe { ScreenToClient(hwnd, &mut client_pt) }.as_bool();
+            let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
+            if mapped
+                && wheel_delta != 0
+                && hit_test_active_tab(hwnd, px_to_dip(client_pt.x, dpi), px_to_dip(client_pt.y, dpi))
+                    == ManagerHit::SettingOpacitySlider
+            {
+                let steps = if wheel_delta > 0 { 1 } else { -1 };
+                apply_setting_update(hwnd, |s| {
+                    s.default_style.opacity = step_opacity(s.default_style.opacity, steps);
+                });
+                return LRESULT(0);
+            }
+
             let metrics = {
                 let tab = window_state(hwnd).map_or(ManagerTab::Notes, |s| s.inner.borrow().tab);
                 match tab {
@@ -1866,16 +1942,11 @@ unsafe extern "system" fn manager_wnd_proc(
                 }
             };
             if let Some((tab, cur_scroll, max_scroll)) = metrics {
-                let wheel_delta = ((wparam.0 >> 16) & 0xFFFF) as u16 as i16;
                 let delta_dip = -(wheel_delta as f32 / 120.0) * SCROLL_STEP_DIP;
                 let next_scroll = (cur_scroll + delta_dip).clamp(0.0, max_scroll);
                 let scroll_changed = set_active_scroll(hwnd, tab, next_scroll);
-                let (sx, sy) = lparam_point_signed(lparam);
-                let mut pt = POINT { x: sx, y: sy };
-                // SAFETY: `hwnd` is valid and `pt` is writable stack storage.
-                let hover_changed = if unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool() {
-                    let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
-                    update_hover(hwnd, px_to_dip(pt.x, dpi), px_to_dip(pt.y, dpi))
+                let hover_changed = if mapped {
+                    update_hover(hwnd, px_to_dip(client_pt.x, dpi), px_to_dip(client_pt.y, dpi))
                 } else {
                     false
                 };
@@ -1892,25 +1963,47 @@ unsafe extern "system" fn manager_wnd_proc(
             let dip_x = px_to_dip(px_x, dpi);
             let dip_y = px_to_dip(px_y, dpi);
 
-            let (was_dragging, pressed) = window_state(hwnd).map_or(
-                (false, ManagerHit::None),
-                |state| {
+            let (was_dragging_sb, was_dragging_opacity, initial_opacity, pressed) =
+                window_state(hwnd).map_or((false, false, None, ManagerHit::None), |state| {
                     let mut inner = state.inner.borrow_mut();
-                    let was_dragging = inner.dragging_scrollbar;
+                    let was_dragging_sb = inner.dragging_scrollbar;
+                    let was_dragging_opacity = inner.dragging_opacity_slider;
+                    let initial_opacity = inner.opacity_drag_initial.take();
                     inner.dragging_scrollbar = false;
+                    inner.dragging_opacity_slider = false;
                     let pressed = std::mem::replace(&mut inner.pressed, ManagerHit::None);
-                    (was_dragging, pressed)
-                },
-            );
+                    (was_dragging_sb, was_dragging_opacity, initial_opacity, pressed)
+                });
 
-            if was_dragging || pressed != ManagerHit::None {
+            if was_dragging_sb || was_dragging_opacity || pressed != ManagerHit::None {
                 // SAFETY: Release capture before invoking modal dialogs/menus or event callbacks.
                 unsafe {
                     let _ = ReleaseCapture();
                 }
             }
 
-            if was_dragging {
+            if was_dragging_opacity {
+                if let Some(layout) = compute_current_settings_layout(hwnd) {
+                    let next_opacity =
+                        opacity_from_vertical_slider(dip_y, layout.opacity_slider_track);
+                    let to_save = window_state(hwnd).and_then(|s| {
+                        let mut inner = s.inner.borrow_mut();
+                        inner.settings.default_style.opacity = next_opacity;
+                        let validated = inner.settings.clone().validated();
+                        inner.settings = validated.clone();
+                        (initial_opacity != Some(validated.default_style.opacity))
+                            .then_some(validated)
+                    });
+                    if let Some(validated) = to_save {
+                        emit_event(hwnd, ManagerUiEvent::SaveSettings(validated));
+                    }
+                }
+                let _ = update_hover(hwnd, dip_x, dip_y);
+                invalidate(hwnd);
+                return LRESULT(0);
+            }
+
+            if was_dragging_sb {
                 let _ = update_hover(hwnd, dip_x, dip_y);
                 invalidate(hwnd);
                 return LRESULT(0);
@@ -1970,13 +2063,28 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            let changed = window_state(hwnd).is_some_and(|state| {
+            let (changed, save_on_cancel) = window_state(hwnd).map_or((false, None), |state| {
                 let mut inner = state.inner.borrow_mut();
-                let had_state = inner.dragging_scrollbar || inner.pressed != ManagerHit::None;
+                let had_state = inner.dragging_scrollbar
+                    || inner.dragging_opacity_slider
+                    || inner.pressed != ManagerHit::None;
+                let save_on_cancel = if inner.dragging_opacity_slider {
+                    let initial = inner.opacity_drag_initial.take();
+                    let validated = inner.settings.clone().validated();
+                    inner.settings = validated.clone();
+                    (initial != Some(validated.default_style.opacity)).then_some(validated)
+                } else {
+                    inner.opacity_drag_initial = None;
+                    None
+                };
                 inner.dragging_scrollbar = false;
+                inner.dragging_opacity_slider = false;
                 inner.pressed = ManagerHit::None;
-                had_state
+                (had_state, save_on_cancel)
             });
+            if let Some(validated) = save_on_cancel {
+                emit_event(hwnd, ManagerUiEvent::SaveSettings(validated));
+            }
             if changed {
                 invalidate(hwnd);
             }
@@ -2051,5 +2159,13 @@ mod tests {
         assert_eq!(scrollbar_scroll_from_thumb_top(180.0, track, 40.0, 400.0), 200.0);
         assert_eq!(scrollbar_scroll_from_thumb_top(999.0, track, 40.0, 400.0), 400.0);
         assert_eq!(scrollbar_scroll_from_thumb_top(120.0, track, 200.0, 400.0), 0.0);
+    }
+
+    #[test]
+    fn can_collapse_to_bubble_allows_expanded_and_legacy_rolled_up() {
+        assert!(can_collapse_to_bubble(Visibility::Expanded));
+        assert!(can_collapse_to_bubble(Visibility::RolledUp));
+        assert!(!can_collapse_to_bubble(Visibility::Bubble));
+        assert!(!can_collapse_to_bubble(Visibility::Hidden));
     }
 }

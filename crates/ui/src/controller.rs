@@ -27,13 +27,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IsWindow, KillTimer, MB_ICONWARNING, MB_OK,
     MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW,
-    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_LBUTTONUP,
-    WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_POPUP,
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_LBUTTONUP, WM_NCCREATE, WM_NCDESTROY, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSEXW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow};
 use crate::note_win::{NoteEventSink, NoteUiEvent, NoteWindow};
+use crate::opacity_popup::{OpacityPopupEvent, OpacityPopupSink, OpacityPopupWindow};
 use crate::theme::{next_theme, scale_dip};
 use crate::to_wide_null;
 
@@ -51,12 +53,14 @@ static OWNER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 enum AppEvent {
     Note(NoteUiEvent),
     Manager(ManagerUiEvent),
+    OpacityPopup(OpacityPopupEvent),
     TrayLeftClick,
     TrayContextMenu,
     TimerTick,
     DisplayChanged,
     Wakeup,
     ShowWarnings,
+    FlushSilent,
 }
 
 struct ControllerState {
@@ -71,6 +75,7 @@ struct ControllerState {
     last_reveal_check_ms: u64,
     monitors: Vec<MonitorRect>,
     note_windows: HashMap<NoteId, NoteWindow>,
+    opacity_popup: Option<OpacityPopupWindow>,
     manager: Option<ManagerWindow>,
     tray: Option<TrayIcon>,
     owner_hwnd: HWND,
@@ -172,6 +177,7 @@ impl AppController {
                 last_reveal_check_ms: 0,
                 monitors,
                 note_windows: HashMap::new(),
+                opacity_popup: None,
                 manager: None,
                 tray: None,
                 owner_hwnd: HWND::default(),
@@ -298,12 +304,13 @@ impl Drop for AppController {
         // Best-effort silent flush only: never open a modal `MessageBoxW` inside `Drop`.
         flush_pending_saves_inner(&self.dispatcher, true);
 
-        let (owner_hwnd, tray, manager, note_windows) = {
+        let (owner_hwnd, tray, manager, opacity_popup, note_windows) = {
             let mut state = self.dispatcher.state.borrow_mut();
             (
                 std::mem::take(&mut state.owner_hwnd),
                 state.tray.take(),
                 state.manager.take(),
+                state.opacity_popup.take(),
                 std::mem::take(&mut state.note_windows),
             )
         };
@@ -319,6 +326,7 @@ impl Drop for AppController {
 
         // Remove tray icon and child windows before destroying the owner HWND.
         drop(tray);
+        drop(opacity_popup);
         drop(note_windows);
         drop(manager);
 
@@ -389,6 +397,15 @@ fn make_manager_sink(dispatcher: &Rc<Dispatcher>) -> ManagerEventSink {
     })
 }
 
+fn make_opacity_popup_sink(dispatcher: &Rc<Dispatcher>) -> OpacityPopupSink {
+    let weak = Rc::downgrade(dispatcher);
+    Rc::new(move |event| {
+        if let Some(d) = weak.upgrade() {
+            post_event(&d, AppEvent::OpacityPopup(event));
+        }
+    })
+}
+
 fn post_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
     if dispatcher.quitting.get() {
         return;
@@ -417,12 +434,14 @@ fn handle_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
     match event {
         AppEvent::Note(note_event) => handle_note_event(dispatcher, note_event),
         AppEvent::Manager(mgr_event) => handle_manager_event(dispatcher, mgr_event),
+        AppEvent::OpacityPopup(popup_event) => handle_opacity_popup_event(dispatcher, popup_event),
         AppEvent::TrayLeftClick => handle_tray_left_click(dispatcher),
         AppEvent::TrayContextMenu => handle_tray_context_menu(dispatcher),
         AppEvent::TimerTick => handle_timer_tick(dispatcher),
         AppEvent::DisplayChanged => handle_display_changed(dispatcher),
         AppEvent::Wakeup => show_manager_and_refresh(dispatcher),
         AppEvent::ShowWarnings => show_deferred_warnings(dispatcher),
+        AppEvent::FlushSilent => flush_pending_saves_silent_with_retry(dispatcher),
     }
 }
 
@@ -470,37 +489,189 @@ pub(crate) fn collect_auto_bubbled_notes(
         .collect()
 }
 
-fn collapse_note_to_bubble(dispatcher: &Rc<Dispatcher>, id: NoteId, is_auto: bool) {
+/// Collapses all eligible notes in `ids` into bubbles in memory, updating tracking state and
+/// clamping coordinates to `monitors` at `dpi`. Returns `(snapshot, clamped_rect)` pairs for
+/// every note that transitioned.
+pub(crate) fn apply_collapse_to_bubble_batch(
+    collection: &mut NoteCollection,
+    auto_hide: &mut AutoHideTracker,
+    reveal_tracker: &mut DockRevealTracker,
+    auto_bubbled_ids: &mut HashSet<NoteId>,
+    ids: &[NoteId],
+    is_auto: bool,
+    monitors_and_dpi: (&[MonitorRect], u32),
+) -> Vec<(Note, NoteRect)> {
+    let (monitors, dpi) = monitors_and_dpi;
+    let mut targets = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !collection.collapse_to_bubble(id) {
+            continue;
+        }
+        let Some(rect) = collection.get(id).map(|n| n.rect) else {
+            continue;
+        };
+        let clamped = clamp_note_rect_for_visibility(rect, Visibility::Bubble, monitors, dpi);
+        collection.update_rect(id, clamped);
+        auto_hide.remove(id);
+        reveal_tracker.remove(id);
+        if is_auto {
+            auto_bubbled_ids.insert(id.clone());
+        } else {
+            auto_bubbled_ids.remove(id);
+        }
+        if let Some(snapshot) = collection.get(id).cloned() {
+            targets.push((snapshot, clamped));
+        }
+    }
+    targets
+}
+
+fn collapse_notes_to_bubble(dispatcher: &Rc<Dispatcher>, ids: &[NoteId], is_auto: bool) {
+    if ids.is_empty() {
+        return;
+    }
     flush_pending_saves_inner(dispatcher, false);
     let dpi = system_dpi();
-    let target = {
+    let targets = {
         let mut state = dispatcher.state.borrow_mut();
-        if !state.collection.collapse_to_bubble(&id) {
-            return;
-        }
-        let Some(rect) = state.collection.get(&id).map(|n| n.rect) else {
-            return;
-        };
-        let clamped = clamp_note_rect_for_visibility(rect, Visibility::Bubble, &state.monitors, dpi);
-        state.collection.update_rect(&id, clamped);
-        state.auto_hide.remove(&id);
-        state.reveal_tracker.remove(&id);
-        if is_auto {
-            state.auto_bubbled_ids.insert(id.clone());
-        } else {
-            state.auto_bubbled_ids.remove(&id);
-        }
-        state.collection.get(&id).cloned().map(|n| (n, clamped))
+        let ControllerState {
+            collection,
+            auto_hide,
+            reveal_tracker,
+            auto_bubbled_ids,
+            monitors,
+            ..
+        } = &mut *state;
+        apply_collapse_to_bubble_batch(
+            collection,
+            auto_hide,
+            reveal_tracker,
+            auto_bubbled_ids,
+            ids,
+            is_auto,
+            (monitors, dpi),
+        )
     };
-    if let Some((note_snapshot, clamped)) = target {
+    if !targets.is_empty() {
+        for (note_snapshot, _) in &targets {
+            hide_opacity_popup_if_targeting(dispatcher, &note_snapshot.id);
+        }
         save_notes_now(dispatcher);
-        open_or_focus_note_window(dispatcher, &note_snapshot, clamped, false);
-        refresh_manager_list(dispatcher);
+        for (note_snapshot, clamped) in targets {
+            open_or_focus_note_window(dispatcher, &note_snapshot, clamped, false);
+        }
+        if !is_auto || is_manager_visible(dispatcher) {
+            refresh_manager_list(dispatcher);
+        }
+    }
+}
+
+fn collapse_note_to_bubble(dispatcher: &Rc<Dispatcher>, id: NoteId, is_auto: bool) {
+    collapse_notes_to_bubble(dispatcher, &[id], is_auto);
+}
+
+fn hide_opacity_popup_if_targeting(dispatcher: &Rc<Dispatcher>, id: &str) {
+    let should_hide = dispatcher
+        .state
+        .borrow()
+        .opacity_popup
+        .as_ref()
+        .and_then(OpacityPopupWindow::active_note_id)
+        .is_some_and(|active_id| active_id == id);
+    if should_hide && let Some(popup) = dispatcher.state.borrow().opacity_popup.as_ref() {
+        popup.hide();
+    }
+}
+
+fn hide_opacity_popup(dispatcher: &Rc<Dispatcher>) {
+    if let Some(popup) = dispatcher.state.borrow().opacity_popup.as_ref() {
+        popup.hide();
+    }
+}
+
+fn open_opacity_popup_for_note(
+    dispatcher: &Rc<Dispatcher>,
+    id: NoteId,
+    anchor_pt: Option<(i32, i32)>,
+) {
+    let info = {
+        let state = dispatcher.state.borrow();
+        state.collection.get(&id).and_then(|note| {
+            if note.visibility == Visibility::Hidden {
+                None
+            } else {
+                Some((
+                    note.rect,
+                    note.style.opacity,
+                    note.style.theme.clone(),
+                    state.monitors.clone(),
+                    state.opacity_popup.is_none(),
+                ))
+            }
+        })
+    };
+    let Some((rect, opacity, theme, monitors, need_create)) = info else {
+        return;
+    };
+
+    if need_create {
+        let sink = make_opacity_popup_sink(dispatcher);
+        match OpacityPopupWindow::create(sink) {
+            Ok(popup) => {
+                dispatcher.state.borrow_mut().opacity_popup = Some(popup);
+            }
+            Err(err) => {
+                show_warning_box(
+                    warning_parent(dispatcher),
+                    &format!("Không thể mở thanh chỉnh độ trong suốt: {err}"),
+                );
+                return;
+            }
+        }
+    }
+
+    if let Some(popup) = dispatcher.state.borrow().opacity_popup.as_ref() {
+        popup.show_for_note(id, opacity, &theme, rect, &monitors, anchor_pt);
+    }
+}
+
+fn handle_opacity_popup_event(dispatcher: &Rc<Dispatcher>, event: OpacityPopupEvent) {
+    match event {
+        OpacityPopupEvent::Preview { id, opacity } => {
+            let state = dispatcher.state.borrow();
+            if let Some(win) = state.note_windows.get(&id) {
+                win.set_opacity(opacity);
+            }
+        }
+        OpacityPopupEvent::Commit { id, opacity } => {
+            flush_pending_saves_inner(dispatcher, false);
+            let changed = {
+                let mut state = dispatcher.state.borrow_mut();
+                let updated = state
+                    .collection
+                    .update_opacity(&id, opacity, now_unix_secs());
+                if updated {
+                    let now = monotonic_ms(&state);
+                    touch_auto_hide_if_visible(&mut state, &id, now);
+                }
+                if let Some(win) = state.note_windows.get(&id) {
+                    win.set_opacity(opacity);
+                }
+                updated
+            };
+            if changed {
+                save_notes_now(dispatcher);
+            }
+        }
+        OpacityPopupEvent::Dismissed => {
+            hide_opacity_popup(dispatcher);
+        }
     }
 }
 
 fn hide_single_note(dispatcher: &Rc<Dispatcher>, id: NoteId, always_refresh: bool) {
     flush_pending_saves_inner(dispatcher, false);
+    hide_opacity_popup_if_targeting(dispatcher, &id);
     let hid = {
         let mut state = dispatcher.state.borrow_mut();
         let hid = state.collection.hide_note(&id);
@@ -589,6 +760,9 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
                     refresh_manager_list(dispatcher);
                 }
             }
+        }
+        NoteUiEvent::OpenOpacityPopup { id, anchor_pt } => {
+            open_opacity_popup_for_note(dispatcher, id, anchor_pt);
         }
         NoteUiEvent::HideRequested { id } => {
             hide_single_note(dispatcher, id, false);
@@ -692,6 +866,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
         ManagerUiEvent::HideAll => hide_all_notes(dispatcher),
         ManagerUiEvent::DeleteNote(id) => {
             flush_pending_saves_inner(dispatcher, false);
+            hide_opacity_popup_if_targeting(dispatcher, &id);
             let (deleted, removed_win) = {
                 let mut state = dispatcher.state.borrow_mut();
                 let deleted = state.collection.delete_note(&id);
@@ -949,9 +1124,7 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
                 })
                 .collect()
         };
-        for id in covered_ids {
-            collapse_note_to_bubble(dispatcher, id, true);
-        }
+        collapse_notes_to_bubble(dispatcher, &covered_ids, true);
     }
 }
 
@@ -1105,6 +1278,34 @@ fn apply_pending_data_events(
     now_secs: i64,
     now_ms: u64,
 ) {
+    apply_data_events_inner(queue, collection, debouncer, now_secs, now_ms, false);
+}
+
+/// Applies queued data mutations (`ContentChanged`, `RectChanged`) while keeping non-data events
+/// in order so a cancelled `WM_QUERYENDSESSION` does not drop pending UI actions.
+fn apply_pending_data_events_preserving_others(
+    queue: &mut VecDeque<AppEvent>,
+    collection: &mut NoteCollection,
+    debouncer: &mut SaveDebouncer,
+    now_secs: i64,
+    now_ms: u64,
+) {
+    apply_data_events_inner(queue, collection, debouncer, now_secs, now_ms, true);
+}
+
+fn apply_data_events_inner(
+    queue: &mut VecDeque<AppEvent>,
+    collection: &mut NoteCollection,
+    debouncer: &mut SaveDebouncer,
+    now_secs: i64,
+    now_ms: u64,
+    retain_other_events: bool,
+) {
+    let mut retained = if retain_other_events {
+        VecDeque::with_capacity(queue.len())
+    } else {
+        VecDeque::new()
+    };
     while let Some(event) = queue.pop_front() {
         match event {
             AppEvent::Note(NoteUiEvent::ContentChanged { id, content }) => {
@@ -1117,8 +1318,15 @@ fn apply_pending_data_events(
                     debouncer.mark_dirty(now_ms);
                 }
             }
-            _ => {}
+            other => {
+                if retain_other_events {
+                    retained.push_back(other);
+                }
+            }
         }
+    }
+    if retain_other_events {
+        *queue = retained;
     }
 }
 
@@ -1192,6 +1400,7 @@ fn show_all_notes(dispatcher: &Rc<Dispatcher>) {
 
 fn hide_all_notes(dispatcher: &Rc<Dispatcher>) {
     flush_pending_saves_inner(dispatcher, false);
+    hide_opacity_popup(dispatcher);
     let hidden_ids = {
         let mut state = dispatcher.state.borrow_mut();
         let ids = state.collection.hide_all();
@@ -1460,6 +1669,77 @@ fn persist_notes_file(dispatcher: &Rc<Dispatcher>, file: &NotesFile, silent: boo
     }
 }
 
+fn flush_pending_saves_silent_with_retry(dispatcher: &Rc<Dispatcher>) {
+    let maybe_file = {
+        let mut state = dispatcher.state.borrow_mut();
+        if state.debouncer.flush_now() {
+            Some(state.collection.to_file())
+        } else {
+            None
+        }
+    };
+    if let Some(file) = maybe_file {
+        let save_failed = dispatcher.state.borrow().store.save_notes(&file).is_err();
+        if save_failed && !dispatcher.quitting.get() {
+            let mut state = dispatcher.state.borrow_mut();
+            let now = monotonic_ms(&state);
+            state.debouncer.mark_dirty(now);
+        }
+    }
+}
+
+fn is_session_ending(wparam: WPARAM) -> bool {
+    wparam.0 != 0
+}
+
+fn flush_for_session_end(dispatcher: &Rc<Dispatcher>, ending_session: bool) {
+    if ending_session {
+        dispatcher.quitting.set(true);
+    }
+
+    match (
+        dispatcher.queue.try_borrow_mut(),
+        dispatcher.state.try_borrow_mut(),
+    ) {
+        (Ok(mut queue), Ok(mut state)) => {
+            let now_ms = monotonic_ms(&state);
+            if !queue.is_empty() {
+                let now_secs = now_unix_secs();
+                let ControllerState {
+                    collection,
+                    debouncer,
+                    ..
+                } = &mut *state;
+                if ending_session {
+                    apply_pending_data_events(&mut queue, collection, debouncer, now_secs, now_ms);
+                } else {
+                    apply_pending_data_events_preserving_others(
+                        &mut queue, collection, debouncer, now_secs, now_ms,
+                    );
+                }
+            }
+            if state.debouncer.flush_now() {
+                let file = state.collection.to_file();
+                if state.store.save_notes(&file).is_err() && !ending_session {
+                    state.debouncer.mark_dirty(now_ms);
+                }
+            }
+        }
+        (Ok(mut queue), Err(_)) if !ending_session => {
+            queue.push_back(AppEvent::FlushSilent);
+        }
+        _ => {}
+    }
+
+    if ending_session {
+        // SAFETY: Requests clean exit from the UI thread's `GetMessageW` loop as Windows ends
+        // the session.
+        unsafe {
+            PostQuitMessage(0);
+        }
+    }
+}
+
 fn show_deferred_warnings(dispatcher: &Rc<Dispatcher>) {
     let warnings = std::mem::take(&mut dispatcher.state.borrow_mut().deferred_warnings);
     let parent = warning_parent(dispatcher);
@@ -1647,6 +1927,20 @@ unsafe extern "system" fn owner_wnd_proc(
         }
         WM_DISPLAYCHANGE => {
             dispatch_from_owner(hwnd, AppEvent::DisplayChanged);
+            LRESULT(0)
+        }
+        WM_QUERYENDSESSION => {
+            if let Some(dispatcher) = owner_state(hwnd).and_then(|s| s.dispatcher.upgrade()) {
+                flush_for_session_end(&dispatcher, false);
+            }
+            LRESULT(1)
+        }
+        WM_ENDSESSION => {
+            if is_session_ending(wparam)
+                && let Some(dispatcher) = owner_state(hwnd).and_then(|s| s.dispatcher.upgrade())
+            {
+                flush_for_session_end(&dispatcher, true);
+            }
             LRESULT(0)
         }
         WM_APP_SHOW_WARNINGS => {
@@ -1917,5 +2211,176 @@ mod tests {
         ]);
         let candidates = collect_auto_bubbled_notes(&collection, &auto_ids);
         assert_eq!(candidates, vec![("auto_b".to_string(), rect)]);
+    }
+
+    #[test]
+    fn apply_collapse_to_bubble_batch_collapses_multiple_notes_and_tracks_auto_flag() {
+        let monitor = MonitorRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let settings = AppSettings::default();
+        let normal_rect = NoteRect {
+            x: 100,
+            y: 120,
+            width: 280,
+            height: 260,
+        };
+        let offscreen_rect = NoteRect {
+            x: 2050,
+            y: 1200,
+            width: 280,
+            height: 260,
+        };
+
+        let mut collection = NoteCollection::default();
+        collection.create_note("exp1".into(), offscreen_rect, 100, &settings);
+        collection.create_note("exp2".into(), normal_rect, 100, &settings);
+        collection.create_note("rolled".into(), normal_rect, 100, &settings);
+        collection.toggle_roll_up("rolled");
+        collection.create_note("bubble_old".into(), normal_rect, 100, &settings);
+        collection.collapse_to_bubble("bubble_old");
+        collection.create_note("hidden_id".into(), normal_rect, 100, &settings);
+        collection.hide_note("hidden_id");
+
+        let mut auto_hide = AutoHideTracker::default();
+        let mut reveal_tracker = DockRevealTracker::default();
+        let mut auto_bubbled_ids = HashSet::new();
+        for id in ["exp1", "exp2", "rolled"] {
+            auto_hide.touch(id, 0);
+        }
+        assert!(
+            reveal_tracker
+                .poll_ready_to_reveal(&[("exp1".to_string(), normal_rect)], &[], 100, 1500)
+                .is_empty()
+        );
+
+        let batch_ids = vec![
+            "exp1".to_string(),
+            "exp2".to_string(),
+            "rolled".to_string(),
+            "bubble_old".to_string(),
+            "hidden_id".to_string(),
+        ];
+        let targets = apply_collapse_to_bubble_batch(
+            &mut collection,
+            &mut auto_hide,
+            &mut reveal_tracker,
+            &mut auto_bubbled_ids,
+            &batch_ids,
+            true,
+            (&[monitor], 96),
+        );
+
+        let target_ids: Vec<&str> = targets.iter().map(|(n, _)| n.id.as_str()).collect();
+        assert_eq!(target_ids, vec!["exp1", "exp2", "rolled"]);
+        assert_eq!(
+            targets[0].1,
+            NoteRect {
+                x: 1920 - BUBBLE_SIZE_DIP,
+                y: 1080 - BUBBLE_SIZE_DIP,
+                width: 280,
+                height: 260,
+            }
+        );
+        assert_eq!(
+            auto_bubbled_ids,
+            HashSet::from([
+                "exp1".to_string(),
+                "exp2".to_string(),
+                "rolled".to_string()
+            ])
+        );
+        assert!(
+            auto_hide
+                .collect_expired(&batch_ids, 10 * 60_000, true, 1)
+                .is_empty()
+        );
+        assert!(
+            reveal_tracker
+                .poll_ready_to_reveal(&[("exp1".to_string(), normal_rect)], &[], 1700, 1500)
+                .is_empty()
+        );
+
+        collection.create_note("manual_exp".into(), normal_rect, 100, &settings);
+        auto_bubbled_ids.insert("manual_exp".to_string());
+        let manual_targets = apply_collapse_to_bubble_batch(
+            &mut collection,
+            &mut auto_hide,
+            &mut reveal_tracker,
+            &mut auto_bubbled_ids,
+            &["manual_exp".to_string()],
+            false,
+            (&[monitor], 96),
+        );
+        assert_eq!(manual_targets.len(), 1);
+        assert_eq!(
+            collection.get("manual_exp").unwrap().visibility,
+            Visibility::Bubble
+        );
+        assert!(!auto_bubbled_ids.contains("manual_exp"));
+    }
+
+    #[test]
+    fn apply_pending_data_events_preserving_others_applies_data_and_keeps_ui_events() {
+        let mut collection = NoteCollection::default();
+        let settings = AppSettings::default();
+        let initial_rect = NoteRect {
+            x: 10,
+            y: 20,
+            width: 280,
+            height: 260,
+        };
+        let id = "note-1".to_string();
+        collection.create_note(id.clone(), initial_rect, 100, &settings);
+
+        let moved_rect = NoteRect {
+            x: 140,
+            y: 90,
+            width: 300,
+            height: 280,
+        };
+        let mut queue = VecDeque::from([
+            AppEvent::TrayContextMenu,
+            AppEvent::Note(NoteUiEvent::ContentChanged {
+                id: id.clone(),
+                content: "Saved on query end session".to_string(),
+            }),
+            AppEvent::Manager(ManagerUiEvent::NewNote),
+            AppEvent::Note(NoteUiEvent::RectChanged {
+                id: id.clone(),
+                rect: moved_rect,
+            }),
+            AppEvent::Note(NoteUiEvent::OpenManager),
+        ]);
+        let mut debouncer = SaveDebouncer::new(DEFAULT_SAVE_DELAY_MS);
+
+        apply_pending_data_events_preserving_others(
+            &mut queue,
+            &mut collection,
+            &mut debouncer,
+            200,
+            1000,
+        );
+
+        assert_eq!(queue.len(), 3);
+        assert!(matches!(queue[0], AppEvent::TrayContextMenu));
+        assert!(matches!(queue[1], AppEvent::Manager(ManagerUiEvent::NewNote)));
+        assert!(matches!(
+            queue[2],
+            AppEvent::Note(NoteUiEvent::OpenManager)
+        ));
+        assert!(debouncer.flush_now());
+        let note = collection.get(&id).expect("note should exist");
+        assert_eq!(note.content, "Saved on query end session");
+        assert_eq!(note.rect, moved_rect);
+    }
+
+    #[test]
+    fn is_session_ending_distinguishes_cancelled_and_confirmed_shutdown() {
+        assert!(!is_session_ending(WPARAM(0)));
+        assert!(is_session_ending(WPARAM(1)));
     }
 }

@@ -14,5 +14,8 @@ rinotes-platform.workspace = true
 rinotes-ui.workspace = true
 windows.workspace = true
 
+[build-dependencies]
+rinotes-winres.workspace = true
+
 [lints]
 workspace = true

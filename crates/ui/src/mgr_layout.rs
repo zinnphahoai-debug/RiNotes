@@ -197,6 +197,8 @@ pub struct SettingsViewLayout {
     pub height_value_rect: RectF,
     pub height_plus_btn: RectF,
     pub theme_swatches: [(String, RectF); 5],
+    pub opacity_section_divider_y: f32,
+    pub opacity_slider_track: RectF,
     pub storage_card_rect: RectF,
 }
 
@@ -227,6 +229,7 @@ pub enum ManagerHit {
     SettingHeightMinus,
     SettingHeightPlus,
     SettingTheme(String),
+    SettingOpacitySlider,
 }
 
 /// Counts `[All, Expanded, RolledUp | Bubble, Hidden]` notes from `notes`.
@@ -617,7 +620,7 @@ pub fn compute_settings_view(width: f32, height: f32, scroll_y: f32) -> Settings
 
     let startup_h = 86.0_f32;
     let autohide_h = 154.0_f32;
-    let defaults_h = 196.0_f32;
+    let defaults_h = 268.0_f32;
     let storage_h = 102.0_f32;
     let content_height =
         12.0 + startup_h + SETTINGS_CARD_GAP_DIP + autohide_h + SETTINGS_CARD_GAP_DIP + defaults_h + SETTINGS_CARD_GAP_DIP + storage_h + 16.0;
@@ -732,9 +735,10 @@ pub fn compute_settings_view(width: f32, height: f32, scroll_y: f32) -> Settings
         STEPPER_BTN_SIZE,
     );
 
-    let swatch_gap = 12.0_f32;
+    let opacity_section_divider_y = defaults_card_rect.top + 148.0;
+    let swatch_gap = 10.0_f32;
     let swatch_x0 = defaults_card_rect.left + 16.0;
-    let swatch_y = defaults_card_rect.top + 150.0;
+    let swatch_y = defaults_card_rect.top + 178.0;
     let theme_swatches: [(String, RectF); 5] = std::array::from_fn(|i| {
         let sx = swatch_x0 + i as f32 * (SWATCH_SIZE + swatch_gap);
         (
@@ -742,6 +746,14 @@ pub fn compute_settings_view(width: f32, height: f32, scroll_y: f32) -> Settings
             RectF::from_xywh(sx, swatch_y, SWATCH_SIZE, SWATCH_SIZE),
         )
     });
+    let opacity_slider_w = 38.0_f32;
+    let opacity_slider_h = 96.0_f32;
+    let opacity_slider_track = RectF::from_xywh(
+        (defaults_card_rect.right - 16.0 - opacity_slider_w).max(defaults_card_rect.left + 12.0),
+        defaults_card_rect.top + 159.0,
+        opacity_slider_w,
+        opacity_slider_h,
+    );
     doc_y += defaults_h + SETTINGS_CARD_GAP_DIP;
 
     // Card 4: Storage & roadmap.
@@ -777,6 +789,8 @@ pub fn compute_settings_view(width: f32, height: f32, scroll_y: f32) -> Settings
         height_value_rect,
         height_plus_btn,
         theme_swatches,
+        opacity_section_divider_y,
+        opacity_slider_track,
         storage_card_rect,
     }
 }
@@ -894,8 +908,21 @@ pub fn hit_test_settings(layout: &SettingsViewLayout, x: f32, y: f32) -> Manager
             return ManagerHit::SettingTheme(theme_id.clone());
         }
     }
+    if layout.opacity_slider_track.contains(x, y) {
+        return ManagerHit::SettingOpacitySlider;
+    }
 
     ManagerHit::None
+}
+
+/// Maps a DIP vertical coordinate inside `track` to `MIN_OPACITY..=255` (top = opaque, bottom = min).
+pub fn opacity_from_vertical_slider(y_dip: f32, track: RectF) -> u8 {
+    let h = track.height();
+    if h <= 0.0 {
+        return u8::MAX;
+    }
+    let ratio = (track.bottom - y_dip) / h;
+    rinotes_core::settings::opacity_from_ratio(ratio)
 }
 
 #[cfg(test)]
@@ -1265,6 +1292,28 @@ mod tests {
                 ManagerHit::SettingTheme(theme_id.clone())
             );
         }
+        assert_eq!(
+            hit_test_settings(
+                &bottom,
+                bottom.opacity_slider_track.center_x(),
+                bottom.opacity_slider_track.center_y()
+            ),
+            ManagerHit::SettingOpacitySlider
+        );
+        assert_eq!(
+            opacity_from_vertical_slider(
+                bottom.opacity_slider_track.top,
+                bottom.opacity_slider_track
+            ),
+            u8::MAX
+        );
+        assert_eq!(
+            opacity_from_vertical_slider(
+                bottom.opacity_slider_track.bottom,
+                bottom.opacity_slider_track
+            ),
+            rinotes_core::settings::MIN_OPACITY
+        );
 
         // Scrolled-off startup toggle sits above viewport and must not intercept header clicks.
         assert!(bottom.startup_toggle_rect.bottom < bottom.viewport_rect.top);
