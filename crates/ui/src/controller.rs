@@ -1927,6 +1927,9 @@ fn show_manager_and_refresh(dispatcher: &Rc<Dispatcher>) {
     let settings = dispatcher.state.borrow().settings.clone();
     refresh_manager_list(dispatcher);
     let state = dispatcher.state.borrow();
+    if let Some(toast) = &state.desktop_toast {
+        toast.hide();
+    }
     if let Some(manager) = &state.manager {
         manager.sync_settings(&settings);
         manager.show_and_focus();
