@@ -116,13 +116,49 @@ pub fn cascade_new_note_rect(
     monitors: &[MonitorRect],
     settings: &AppSettings,
 ) -> NoteRect {
+    cascade_offset_or_wrap(
+        anchor,
+        settings.default_width,
+        settings.default_height,
+        CASCADE_STEP_DIP,
+        DEFAULT_SCREEN_MARGIN_DIP,
+        monitors,
+    )
+}
+
+/// Offsets a new note diagonally from `anchor` by `step` pixels. When clamping against the
+/// bottom or right edge of the anchor's monitor prevents movement, wraps back to the monitor's
+/// top-left corner (inset by `margin`) so repeated creations never pile on the exact same spot.
+pub fn cascade_offset_or_wrap(
+    anchor: NoteRect,
+    width: i32,
+    height: i32,
+    step: i32,
+    margin: i32,
+    monitors: &[MonitorRect],
+) -> NoteRect {
     let raw = NoteRect {
-        x: anchor.x.saturating_add(CASCADE_STEP_DIP),
-        y: anchor.y.saturating_add(CASCADE_STEP_DIP),
-        width: settings.default_width,
-        height: settings.default_height,
+        x: anchor.x.saturating_add(step),
+        y: anchor.y.saturating_add(step),
+        width,
+        height,
     };
-    clamp_rect_to_monitors(raw, monitors)
+    let clamped = clamp_rect_to_monitors(raw, monitors);
+    if !monitors.is_empty() && clamped.x == anchor.x && clamped.y == anchor.y {
+        let mon = monitors
+            .iter()
+            .copied()
+            .max_by_key(|m| intersection_area(anchor, *m))
+            .unwrap_or(monitors[0]);
+        let wrapped = NoteRect {
+            x: mon.left.saturating_add(margin),
+            y: mon.top.saturating_add(margin),
+            width,
+            height,
+        };
+        return clamp_rect_to_monitors(wrapped, &[mon]);
+    }
+    clamped
 }
 
 #[cfg(test)]
@@ -247,5 +283,42 @@ mod tests {
         let mid_cascaded = cascade_new_note_rect(mid_anchor, &[primary], &settings);
         assert_eq!(mid_cascaded.x, 100 + CASCADE_STEP_DIP);
         assert_eq!(mid_cascaded.y, 120 + CASCADE_STEP_DIP);
+    }
+
+    #[test]
+    fn cascade_offset_or_wrap_wraps_to_top_left_when_corner_clamped() {
+        let left = MonitorRect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let primary = MonitorRect {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        };
+        let settings = AppSettings::default();
+
+        let corner = NoteRect {
+            x: primary.right - settings.default_width,
+            y: primary.bottom - settings.default_height,
+            width: settings.default_width,
+            height: settings.default_height,
+        };
+        let wrapped = cascade_new_note_rect(corner, &[left, primary], &settings);
+        assert_eq!(wrapped.x, DEFAULT_SCREEN_MARGIN_DIP);
+        assert_eq!(wrapped.y, DEFAULT_SCREEN_MARGIN_DIP);
+
+        let left_corner = NoteRect {
+            x: left.right - settings.default_width,
+            y: left.bottom - settings.default_height,
+            width: settings.default_width,
+            height: settings.default_height,
+        };
+        let wrapped_left = cascade_new_note_rect(left_corner, &[left, primary], &settings);
+        assert_eq!(wrapped_left.x, left.left + DEFAULT_SCREEN_MARGIN_DIP);
+        assert_eq!(wrapped_left.y, left.top + DEFAULT_SCREEN_MARGIN_DIP);
     }
 }

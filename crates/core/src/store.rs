@@ -1,7 +1,7 @@
 use crate::model::{Note, NoteKind, NoteRect, NotesFile, SCHEMA_VERSION, Visibility};
 use crate::settings::AppSettings;
 
-pub const DEFAULT_TITLE: &str = "Untitled Note";
+pub const DEFAULT_TITLE: &str = "Ghi chú chưa đặt tên";
 pub const DEFAULT_TITLE_MAX_CHARS: usize = 32;
 
 /// Derives a single-line display title from note content, truncating strictly by Unicode scalar values.
@@ -59,6 +59,8 @@ impl NoteCollection {
             rect,
             visibility: Visibility::Expanded,
             was_rolled_up: false,
+            was_bubble: false,
+            auto_bubbled: false,
             always_on_top: settings.default_always_on_top,
             style: settings.default_style.clone(),
             kind: NoteKind::PlainText,
@@ -89,6 +91,30 @@ impl NoteCollection {
         note.style.theme = theme;
         note.updated_at = now;
         true
+    }
+
+    /// Updates a note's `always_on_top` flag. Returns `false` if missing or unchanged.
+    pub fn set_always_on_top(&mut self, id: &str, on_top: bool) -> bool {
+        let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
+            return false;
+        };
+        if note.always_on_top == on_top {
+            return false;
+        }
+        note.always_on_top = on_top;
+        true
+    }
+
+    /// Applies `always_on_top` to every note whose value differs, returning the updated note IDs.
+    pub fn apply_always_on_top_to_all(&mut self, on_top: bool) -> Vec<String> {
+        let mut updated_ids = Vec::new();
+        for note in &mut self.notes {
+            if note.always_on_top != on_top {
+                note.always_on_top = on_top;
+                updated_ids.push(note.id.clone());
+            }
+        }
+        updated_ids
     }
 
     /// Updates a note's opacity (clamped to `MIN_OPACITY..=255`). Returns `false` if missing or unchanged.
@@ -143,6 +169,12 @@ impl NoteCollection {
     }
 
     pub fn collapse_to_bubble(&mut self, id: &str) -> bool {
+        self.collapse_to_bubble_with_mode(id, false)
+    }
+
+    /// Collapses a visible note to `Bubble`, recording whether the transition was triggered by
+    /// automatic idle hiding so it persists across restarts.
+    pub fn collapse_to_bubble_with_mode(&mut self, id: &str, is_auto: bool) -> bool {
         let Some(note) = self.notes.iter_mut().find(|n| n.id == id) else {
             return false;
         };
@@ -150,6 +182,8 @@ impl NoteCollection {
             Visibility::Expanded | Visibility::RolledUp => {
                 note.visibility = Visibility::Bubble;
                 note.was_rolled_up = false;
+                note.was_bubble = false;
+                note.auto_bubbled = is_auto;
                 true
             }
             Visibility::Bubble | Visibility::Hidden => false,
@@ -165,6 +199,8 @@ impl NoteCollection {
         }
         note.visibility = Visibility::Expanded;
         note.was_rolled_up = false;
+        note.was_bubble = false;
+        note.auto_bubbled = false;
         true
     }
 
@@ -174,11 +210,15 @@ impl NoteCollection {
             Visibility::Expanded => {
                 note.visibility = Visibility::RolledUp;
                 note.was_rolled_up = true;
+                note.was_bubble = false;
+                note.auto_bubbled = false;
                 Some(Visibility::RolledUp)
             }
             Visibility::RolledUp | Visibility::Bubble => {
                 note.visibility = Visibility::Expanded;
                 note.was_rolled_up = false;
+                note.was_bubble = false;
+                note.auto_bubbled = false;
                 Some(Visibility::Expanded)
             }
             Visibility::Hidden => None,
@@ -193,6 +233,8 @@ impl NoteCollection {
             return false;
         }
         note.was_rolled_up = note.visibility == Visibility::RolledUp;
+        note.was_bubble = note.visibility == Visibility::Bubble;
+        note.auto_bubbled = false;
         note.visibility = Visibility::Hidden;
         true
     }
@@ -201,6 +243,8 @@ impl NoteCollection {
         let note = self.notes.iter_mut().find(|n| n.id == id)?;
         note.visibility = Visibility::Expanded;
         note.was_rolled_up = false;
+        note.was_bubble = false;
+        note.auto_bubbled = false;
         Some(Visibility::Expanded)
     }
 
@@ -209,6 +253,8 @@ impl NoteCollection {
         for note in &mut self.notes {
             if note.visibility != Visibility::Hidden {
                 note.was_rolled_up = note.visibility == Visibility::RolledUp;
+                note.was_bubble = note.visibility == Visibility::Bubble;
+                note.auto_bubbled = false;
                 note.visibility = Visibility::Hidden;
                 transitioned.push(note.id.clone());
             }
@@ -220,11 +266,15 @@ impl NoteCollection {
         let mut transitioned = Vec::new();
         for note in &mut self.notes {
             if note.visibility == Visibility::Hidden {
-                note.visibility = if note.was_rolled_up {
+                note.visibility = if note.was_bubble {
+                    Visibility::Bubble
+                } else if note.was_rolled_up {
                     Visibility::RolledUp
                 } else {
                     Visibility::Expanded
                 };
+                note.was_bubble = false;
+                note.auto_bubbled = false;
                 transitioned.push(note.id.clone());
             }
         }
@@ -239,20 +289,30 @@ impl NoteCollection {
         true
     }
 
+    /// Searches notes case-insensitively across derived title and body, returning matches sorted
+    /// by most recently updated first (`updated_at` descending, then `created_at` descending).
     pub fn search(&self, query: &str) -> Vec<&Note> {
         let normalized = query.trim().to_lowercase();
-        if normalized.is_empty() {
-            return self.notes.iter().collect();
-        }
-        self.notes
-            .iter()
-            .filter(|note| {
-                derive_title(&note.content, usize::MAX)
-                    .to_lowercase()
-                    .contains(&normalized)
-                    || note.content.to_lowercase().contains(&normalized)
-            })
-            .collect()
+        let mut matches: Vec<&Note> = if normalized.is_empty() {
+            self.notes.iter().collect()
+        } else {
+            self.notes
+                .iter()
+                .filter(|note| {
+                    derive_title(&note.content, usize::MAX)
+                        .to_lowercase()
+                        .contains(&normalized)
+                        || note.content.to_lowercase().contains(&normalized)
+                })
+                .collect()
+        };
+        matches.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        matches
     }
 
     pub fn get(&self, id: &str) -> Option<&Note> {
@@ -287,6 +347,41 @@ pub fn toggle_checklist_line(line: &str) -> String {
     } else {
         format!("{indent}{CHECKBOX_UNCHECKED}{trimmed_start}")
     }
+}
+
+/// Returns the `(start_u16, end_u16)` UTF-16 range of the logical paragraph (delimited by `\n`)
+/// containing `caret_u16`, immune to RichEdit visual word-wrapping.
+pub fn logical_line_utf16_range(text_lf: &str, caret_u16: usize) -> (usize, usize) {
+    let utf16: Vec<u16> = text_lf.encode_utf16().collect();
+    let clamped = caret_u16.min(utf16.len());
+    let lf = b'\n' as u16;
+
+    let start = utf16[..clamped]
+        .iter()
+        .rposition(|&u| u == lf)
+        .map_or(0, |idx| idx + 1);
+    let end = utf16[clamped..]
+        .iter()
+        .position(|&u| u == lf)
+        .map_or(utf16.len(), |rel| clamped + rel);
+    (start, end)
+}
+
+/// Computes the replacement `(start_u16, end_u16, replacement_text, next_caret_u16)` needed to
+/// toggle checklist state on the logical paragraph containing `caret_u16`.
+pub fn toggle_checklist_in_text(text_lf: &str, caret_u16: usize) -> (usize, usize, String, usize) {
+    let (start_u, end_u) = logical_line_utf16_range(text_lf, caret_u16);
+    let utf16: Vec<u16> = text_lf.encode_utf16().collect();
+    let line_text = String::from_utf16_lossy(&utf16[start_u..end_u]);
+    let toggled = toggle_checklist_line(&line_text);
+
+    let old_len = end_u - start_u;
+    let new_len = toggled.encode_utf16().count();
+    let rel_caret = caret_u16.clamp(start_u, end_u) - start_u;
+    let delta = new_len as isize - old_len as isize;
+    let adjusted_rel = (rel_caret as isize + delta).clamp(0, new_len as isize) as usize;
+    let next_caret = start_u + adjusted_rel;
+    (start_u, end_u, toggled, next_caret)
 }
 
 #[cfg(test)]
@@ -438,7 +533,7 @@ mod tests {
         assert_eq!(body_match.len(), 1);
         assert_eq!(body_match[0].id, "1");
 
-        let untitled = store.search("untitled");
+        let untitled = store.search("chưa đặt tên");
         assert_eq!(untitled.len(), 1);
         assert_eq!(untitled[0].id, "3");
     }
@@ -461,6 +556,8 @@ mod tests {
         assert_eq!(created.updated_at, 1000);
         assert_eq!(created.visibility, Visibility::Expanded);
         assert!(!created.was_rolled_up);
+        assert!(!created.was_bubble);
+        assert!(!created.auto_bubbled);
         assert!(!created.always_on_top);
         assert_eq!(created.style.theme, "mint_green");
         assert_eq!(created.kind, NoteKind::PlainText);
@@ -519,11 +616,13 @@ mod tests {
         assert!(!store.collapse_to_bubble("exp"));
         assert_eq!(store.get("exp").unwrap().visibility, Visibility::Bubble);
         assert!(!store.get("exp").unwrap().was_rolled_up);
+        assert!(!store.get("exp").unwrap().auto_bubbled);
         assert_eq!(store.get("exp").unwrap().rect, sample_rect(10, 20, 300, 260));
 
-        assert!(store.collapse_to_bubble("rol"));
+        assert!(store.collapse_to_bubble_with_mode("rol", true));
         assert_eq!(store.get("rol").unwrap().visibility, Visibility::Bubble);
         assert!(!store.get("rol").unwrap().was_rolled_up);
+        assert!(store.get("rol").unwrap().auto_bubbled);
         assert_eq!(store.get("rol").unwrap().rect, sample_rect(30, 40, 320, 280));
 
         assert!(!store.collapse_to_bubble("hid"));
@@ -539,7 +638,58 @@ mod tests {
         assert_eq!(store.toggle_roll_up("rol"), Some(Visibility::Expanded));
         assert_eq!(store.get("rol").unwrap().visibility, Visibility::Expanded);
         assert!(!store.get("rol").unwrap().was_rolled_up);
+        assert!(!store.get("rol").unwrap().auto_bubbled);
         assert_eq!(store.get("rol").unwrap().rect, sample_rect(30, 40, 320, 280));
+    }
+
+    #[test]
+    fn hide_all_then_show_all_preserves_bubble_state() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+        store.create_note("b".into(), sample_rect(10, 10, 280, 260), 1, &settings);
+        store.create_note("e".into(), sample_rect(30, 30, 280, 260), 1, &settings);
+        assert!(store.collapse_to_bubble_with_mode("b", true));
+
+        let hidden = store.hide_all();
+        assert_eq!(hidden, vec!["b".to_string(), "e".to_string()]);
+        assert!(store.get("b").unwrap().was_bubble);
+        assert!(!store.get("b").unwrap().auto_bubbled);
+
+        let shown = store.show_all();
+        assert_eq!(shown, vec!["b".to_string(), "e".to_string()]);
+        assert_eq!(store.get("b").unwrap().visibility, Visibility::Bubble);
+        assert!(!store.get("b").unwrap().was_bubble);
+        assert_eq!(store.get("e").unwrap().visibility, Visibility::Expanded);
+    }
+
+    #[test]
+    fn search_orders_most_recently_updated_first() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+        store.create_note("old".into(), sample_rect(0, 0, 280, 260), 10, &settings);
+        store.create_note("mid".into(), sample_rect(0, 0, 280, 260), 20, &settings);
+        store.create_note("new".into(), sample_rect(0, 0, 280, 260), 30, &settings);
+        store.update_content("old", "Vừa sửa".into(), 100);
+
+        let ids: Vec<&str> = store.search("").iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["old", "new", "mid"]);
+    }
+
+    #[test]
+    fn always_on_top_single_and_batch_helpers() {
+        let settings = AppSettings::default();
+        let mut store = NoteCollection::default();
+        store.create_note("a".into(), sample_rect(0, 0, 280, 260), 1, &settings);
+        store.create_note("b".into(), sample_rect(0, 0, 280, 260), 1, &settings);
+        assert!(store.set_always_on_top("a", false));
+        assert!(!store.set_always_on_top("a", false));
+        assert!(!store.set_always_on_top("missing", false));
+
+        let changed = store.apply_always_on_top_to_all(false);
+        assert_eq!(changed, vec!["b".to_string()]);
+        assert!(!store.get("a").unwrap().always_on_top);
+        assert!(!store.get("b").unwrap().always_on_top);
+        assert!(store.apply_always_on_top_to_all(false).is_empty());
     }
 
     #[test]
@@ -613,5 +763,38 @@ mod tests {
         assert_eq!(toggle_checklist_line("  Gọi mẹ"), "  ☐ Gọi mẹ");
         assert_eq!(toggle_checklist_line("  ☐ Gọi mẹ"), "  ☑ Gọi mẹ");
         assert_eq!(toggle_checklist_line("☐Việc gấp"), "☑ Việc gấp");
+    }
+
+    #[test]
+    fn logical_line_checklist_ignores_word_wrap_and_handles_emoji_utf16() {
+        let text = "Dòng 1\nĐây là câu tiếng Việt rất dài 😀 cần đánh dấu đầu dòng\nDòng 3";
+        let caret_in_middle = text.find("đánh").unwrap();
+        let caret_u16 = text[..caret_in_middle].encode_utf16().count();
+
+        let (start, end, replacement, next_caret) = toggle_checklist_in_text(text, caret_u16);
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        assert_eq!(
+            String::from_utf16_lossy(&utf16[start..end]),
+            "Đây là câu tiếng Việt rất dài 😀 cần đánh dấu đầu dòng"
+        );
+        assert_eq!(
+            replacement,
+            "☐ Đây là câu tiếng Việt rất dài 😀 cần đánh dấu đầu dòng"
+        );
+        assert_eq!(next_caret, caret_u16 + 2);
+
+        // Second toggle turns ☐ into ☑ keeping caret unchanged.
+        let mut updated_utf16 = Vec::new();
+        updated_utf16.extend_from_slice(&utf16[..start]);
+        updated_utf16.extend(replacement.encode_utf16());
+        updated_utf16.extend_from_slice(&utf16[end..]);
+        let updated_text = String::from_utf16_lossy(&updated_utf16);
+        let (_, _, repl2, next_caret2) = toggle_checklist_in_text(&updated_text, next_caret);
+        assert!(repl2.starts_with("☑ "));
+        assert_eq!(next_caret2, next_caret);
+
+        // Empty line inside text
+        assert_eq!(logical_line_utf16_range("a\n\nb", 2), (2, 2));
+        assert_eq!(logical_line_utf16_range("", 5), (0, 0));
     }
 }

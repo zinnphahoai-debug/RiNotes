@@ -223,6 +223,14 @@ fn backup_candidate_path(path: &Path, unix_secs: u64, suffix: u32) -> PathBuf {
     PathBuf::from(backup)
 }
 
+const MOVE_RETRY_DELAYS_MS: [u64; 3] = [10, 25, 50];
+const WIN32_ERROR_ACCESS_DENIED: u32 = 5;
+const WIN32_ERROR_SHARING_VIOLATION: u32 = 32;
+
+pub(crate) fn is_retryable_fs_error_code(code: u32) -> bool {
+    matches!(code, WIN32_ERROR_ACCESS_DENIED | WIN32_ERROR_SHARING_VIOLATION)
+}
+
 fn atomic_save_json<T: Serialize>(dir: &Path, dst: &Path, value: &T) -> io::Result<()> {
     fs::create_dir_all(dir)?;
 
@@ -244,22 +252,35 @@ fn atomic_save_json<T: Serialize>(dir: &Path, dst: &Path, value: &T) -> io::Resu
     let tmp_wide = path_to_wide_null(&tmp);
     let dst_wide = path_to_wide_null(dst);
 
-    // SAFETY: Both `tmp_wide` and `dst_wide` are valid NUL-terminated UTF-16 buffers that
-    // remain alive for the entire `MoveFileExW` call.
-    let result = unsafe {
-        MoveFileExW(
-            PCWSTR(tmp_wide.as_ptr()),
-            PCWSTR(dst_wide.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
+    let mut attempt = 0usize;
+    loop {
+        // SAFETY: Both `tmp_wide` and `dst_wide` are valid NUL-terminated UTF-16 buffers that
+        // remain alive for the entire `MoveFileExW` call.
+        let result = unsafe {
+            MoveFileExW(
+                PCWSTR(tmp_wide.as_ptr()),
+                PCWSTR(dst_wide.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
 
-    if let Err(err) = result {
-        let _ = fs::remove_file(&tmp);
-        return Err(crate::win32_io_error(err));
+        match result {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let retryable = crate::extract_win32_error(&err)
+                    .is_some_and(is_retryable_fs_error_code);
+                if retryable && attempt < MOVE_RETRY_DELAYS_MS.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        MOVE_RETRY_DELAYS_MS[attempt],
+                    ));
+                    attempt += 1;
+                    continue;
+                }
+                let _ = fs::remove_file(&tmp);
+                return Err(crate::win32_io_error(err));
+            }
+        }
     }
-
-    Ok(())
 }
 
 fn move_corrupt_to_unique_backup(src: &Path) -> io::Result<PathBuf> {
@@ -387,6 +408,8 @@ mod tests {
                 },
                 visibility: Visibility::Expanded,
                 was_rolled_up: false,
+                was_bubble: false,
+                auto_bubbled: false,
                 always_on_top: true,
                 style: NoteStyle::default(),
                 kind: NoteKind::PlainText,
@@ -576,5 +599,13 @@ mod tests {
 
         migrate_legacy_data_if_needed(&legacy, &target).expect("migrate noop");
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn retryable_fs_error_code_matches_access_denied_and_sharing_violation() {
+        assert!(is_retryable_fs_error_code(5));
+        assert!(is_retryable_fs_error_code(32));
+        assert!(!is_retryable_fs_error_code(2));
+        assert!(!is_retryable_fs_error_code(183));
     }
 }

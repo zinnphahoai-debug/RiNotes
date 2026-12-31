@@ -6,8 +6,17 @@ try {
     $running = Get-Process -Name 'rinotes' -ErrorAction SilentlyContinue
     if ($running) {
         Write-Host 'Stopping running rinotes process(es)...'
-        $running | Stop-Process -Force -ErrorAction SilentlyContinue
-        $running | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+        foreach ($proc in $running) {
+            if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+                $null = $proc.CloseMainWindow()
+            }
+        }
+        $running | Wait-Process -Timeout 2 -ErrorAction SilentlyContinue
+        $stillRunning = Get-Process -Name 'rinotes' -ErrorAction SilentlyContinue
+        if ($stillRunning) {
+            $stillRunning | Stop-Process -Force -ErrorAction SilentlyContinue
+            $stillRunning | Wait-Process -Timeout 3 -ErrorAction SilentlyContinue
+        }
     }
 
     Write-Host 'Building rinotes-app (release)...'

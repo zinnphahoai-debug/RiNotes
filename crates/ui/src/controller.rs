@@ -1,9 +1,9 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rinotes_core::autohide::{
     AUTO_REVEAL_DELAY_MS, AutoHideTracker, DockRevealTracker, is_note_area_clear,
@@ -11,14 +11,17 @@ use rinotes_core::autohide::{
 use rinotes_core::debounce::{DEFAULT_SAVE_DELAY_MS, SaveDebouncer};
 use rinotes_core::geometry::{
     BUBBLE_SIZE_DIP, CASCADE_STEP_DIP, DEFAULT_SCREEN_MARGIN_DIP, MonitorRect,
-    ROLLED_UP_HEIGHT_DIP, clamp_rect_to_monitors,
+    ROLLED_UP_HEIGHT_DIP, cascade_offset_or_wrap, clamp_rect_to_monitors,
 };
 use rinotes_core::model::{Note, NoteId, NoteRect, NotesFile, Visibility};
 use rinotes_core::settings::{AppSettings, opacity_to_percent};
 use rinotes_core::store::NoteCollection;
 use rinotes_platform::appearance::is_system_dark_mode;
-use rinotes_platform::monitors::{enumerate_blocking_window_rects, enumerate_monitor_work_areas};
-use rinotes_platform::startup::set_launch_on_startup;
+use rinotes_platform::instance::{graceful_quit_message_id, taskbar_created_message_id};
+use rinotes_platform::monitors::{
+    dpi_for_point, dpi_for_rect, enumerate_blocking_window_rects, enumerate_monitor_work_areas,
+};
+use rinotes_platform::startup::{is_running_from_installed_dir, set_launch_on_startup};
 use rinotes_platform::storage::{DataStore, LoadOutcome};
 use rinotes_platform::tray::{TrayIcon, TrayMenuCommand};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
@@ -33,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::desktop_toast::{DesktopToastEvent, DesktopToastSink, DesktopToastWindow};
 use crate::mgr_win::{ManagerEventSink, ManagerUiEvent, ManagerWindow, ToastKind};
 use crate::note_win::{NoteEventSink, NoteUiEvent, NoteWindow};
 use crate::opacity_popup::{OpacityPopupEvent, OpacityPopupSink, OpacityPopupWindow};
@@ -42,9 +46,12 @@ const TRAY_OWNER_CLASS: PCWSTR = w!("RiNotesTrayOwner");
 const WM_APP_TRAY: u32 = WM_APP + 1;
 const WM_APP_SHOW_WARNINGS: u32 = WM_APP + 2;
 const SAVE_TIMER_ID: usize = 1;
-const SAVE_TIMER_INTERVAL_MS: u32 = 100;
-const AUTO_HIDE_CHECK_INTERVAL_MS: u64 = 1000;
-const AUTO_REVEAL_CHECK_INTERVAL_MS: u64 = 300;
+const AUTO_HIDE_TIMER_ID: usize = 2;
+const AUTO_REVEAL_TIMER_ID: usize = 3;
+const SAVE_TIMER_DELAY_MS: u32 = DEFAULT_SAVE_DELAY_MS as u32;
+const AUTO_HIDE_TIMER_INTERVAL_MS: u32 = 1000;
+const AUTO_REVEAL_TIMER_INTERVAL_MS: u32 = 300;
+const OPACITY_POPUP_REOPEN_DEBOUNCE: Duration = Duration::from_millis(250);
 
 static OWNER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -53,11 +60,16 @@ enum AppEvent {
     Note(NoteUiEvent),
     Manager(ManagerUiEvent),
     OpacityPopup(OpacityPopupEvent),
+    DesktopToast(DesktopToastEvent),
     TrayLeftClick,
     TrayContextMenu,
-    TimerTick,
+    SaveTimer,
+    AutoHideTimer,
+    AutoRevealTimer,
     DisplayChanged,
     Wakeup,
+    GracefulQuit,
+    TaskbarCreated,
     ShowWarnings,
     FlushSilent,
 }
@@ -69,15 +81,17 @@ struct ControllerState {
     debouncer: SaveDebouncer,
     auto_hide: AutoHideTracker,
     reveal_tracker: DockRevealTracker,
-    auto_bubbled_ids: HashSet<NoteId>,
-    last_autohide_check_ms: u64,
-    last_reveal_check_ms: u64,
     monitors: Vec<MonitorRect>,
     note_windows: HashMap<NoteId, NoteWindow>,
     opacity_popup: Option<OpacityPopupWindow>,
+    desktop_toast: Option<DesktopToastWindow>,
+    last_opacity_dismiss: Option<(NoteId, Instant)>,
     manager: Option<ManagerWindow>,
     tray: Option<TrayIcon>,
     owner_hwnd: HWND,
+    save_timer_armed: bool,
+    autohide_timer_armed: bool,
+    reveal_timer_armed: bool,
     started_at: Instant,
     id_seq: u64,
     search_query: String,
@@ -102,6 +116,8 @@ impl Drop for DrainGuard<'_> {
 struct OwnerWindowState {
     dispatcher: Weak<Dispatcher>,
     wakeup_msg: u32,
+    graceful_quit_msg: u32,
+    taskbar_created_msg: u32,
 }
 
 struct CreateParams {
@@ -119,22 +135,23 @@ impl AppController {
     pub fn start(store: DataStore, wakeup_msg: u32) -> windows::core::Result<Self> {
         ensure_owner_class_registered()?;
 
+        let installed_mode = is_running_from_installed_dir();
         let mut deferred_warnings = Vec::new();
         let settings = match store.load_settings() {
             Ok(LoadOutcome::Loaded(s)) => s.validated(),
-            Ok(LoadOutcome::Missing) => AppSettings::default(),
+            Ok(LoadOutcome::Missing) => AppSettings::default_for_install_mode(installed_mode),
             Ok(LoadOutcome::RecoveredCorrupt { backup_path }) => {
                 deferred_warnings.push(format!(
                     "Tệp settings.json bị lỗi và đã được sao lưu tại:\n{}\n\nRiNotes đã khôi phục cài đặt mặc định.",
                     backup_path.display()
                 ));
-                AppSettings::default()
+                AppSettings::default_for_install_mode(installed_mode)
             }
             Err(err) => {
                 deferred_warnings.push(format!(
                     "Không thể đọc settings.json ({err}). RiNotes tạm dùng cài đặt mặc định."
                 ));
-                AppSettings::default()
+                AppSettings::default_for_install_mode(installed_mode)
             }
         };
 
@@ -171,15 +188,17 @@ impl AppController {
                 debouncer: SaveDebouncer::new(DEFAULT_SAVE_DELAY_MS),
                 auto_hide: AutoHideTracker::default(),
                 reveal_tracker: DockRevealTracker::default(),
-                auto_bubbled_ids: HashSet::new(),
-                last_autohide_check_ms: 0,
-                last_reveal_check_ms: 0,
                 monitors,
                 note_windows: HashMap::new(),
                 opacity_popup: None,
+                desktop_toast: None,
+                last_opacity_dismiss: None,
                 manager: None,
                 tray: None,
                 owner_hwnd: HWND::default(),
+                save_timer_armed: false,
+                autohide_timer_armed: false,
+                reveal_timer_armed: false,
                 started_at: Instant::now(),
                 id_seq: 0,
                 search_query: String::new(),
@@ -192,18 +211,6 @@ impl AppController {
 
         let owner_hwnd = create_owner_window(&dispatcher, wakeup_msg)?;
         dispatcher.state.borrow_mut().owner_hwnd = owner_hwnd;
-
-        // SAFETY: `owner_hwnd` is a valid hidden window owned by this controller; timer fires
-        // every 100 ms to flush debounced edits without busy-waiting.
-        let timer_ok = unsafe { SetTimer(Some(owner_hwnd), SAVE_TIMER_ID, SAVE_TIMER_INTERVAL_MS, None) };
-        if timer_ok == 0 {
-            let err = windows::core::Error::from_thread();
-            // SAFETY: Destroying `owner_hwnd` triggers `WM_NCDESTROY`, freeing `OwnerWindowState`.
-            unsafe {
-                let _ = DestroyWindow(owner_hwnd);
-            }
-            return Err(err);
-        }
 
         let controller = Self { dispatcher };
 
@@ -243,10 +250,9 @@ impl AppController {
             for id in visible_ids {
                 state.auto_hide.touch(&id, now);
             }
-            state.last_autohide_check_ms = now;
-            state.last_reveal_check_ms = now;
         }
 
+        sync_background_timers(&controller.dispatcher);
         refresh_manager_list(&controller.dispatcher);
 
         let has_warnings = !controller
@@ -304,13 +310,17 @@ impl Drop for AppController {
         // Best-effort silent flush only: never open a modal `MessageBoxW` inside `Drop`.
         flush_pending_saves_inner(&self.dispatcher, true);
 
-        let (owner_hwnd, tray, manager, opacity_popup, note_windows) = {
+        let (owner_hwnd, tray, manager, opacity_popup, desktop_toast, note_windows) = {
             let mut state = self.dispatcher.state.borrow_mut();
+            state.save_timer_armed = false;
+            state.autohide_timer_armed = false;
+            state.reveal_timer_armed = false;
             (
                 std::mem::take(&mut state.owner_hwnd),
                 state.tray.take(),
                 state.manager.take(),
                 state.opacity_popup.take(),
+                state.desktop_toast.take(),
                 std::mem::take(&mut state.note_windows),
             )
         };
@@ -320,12 +330,15 @@ impl Drop for AppController {
             unsafe {
                 if IsWindow(Some(owner_hwnd)).as_bool() {
                     let _ = KillTimer(Some(owner_hwnd), SAVE_TIMER_ID);
+                    let _ = KillTimer(Some(owner_hwnd), AUTO_HIDE_TIMER_ID);
+                    let _ = KillTimer(Some(owner_hwnd), AUTO_REVEAL_TIMER_ID);
                 }
             }
         }
 
         // Remove tray icon and child windows before destroying the owner HWND.
         drop(tray);
+        drop(desktop_toast);
         drop(opacity_popup);
         drop(note_windows);
         drop(manager);
@@ -406,6 +419,15 @@ fn make_opacity_popup_sink(dispatcher: &Rc<Dispatcher>) -> OpacityPopupSink {
     })
 }
 
+fn make_desktop_toast_sink(dispatcher: &Rc<Dispatcher>) -> DesktopToastSink {
+    let weak = Rc::downgrade(dispatcher);
+    Rc::new(move |event| {
+        if let Some(d) = weak.upgrade() {
+            post_event(&d, AppEvent::DesktopToast(event));
+        }
+    })
+}
+
 fn post_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
     if dispatcher.quitting.get() {
         return;
@@ -435,11 +457,25 @@ fn handle_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
         AppEvent::Note(note_event) => handle_note_event(dispatcher, note_event),
         AppEvent::Manager(mgr_event) => handle_manager_event(dispatcher, mgr_event),
         AppEvent::OpacityPopup(popup_event) => handle_opacity_popup_event(dispatcher, popup_event),
+        AppEvent::DesktopToast(toast_event) => {
+            if matches!(toast_event, DesktopToastEvent::Clicked) {
+                show_manager_and_refresh(dispatcher);
+            }
+        }
         AppEvent::TrayLeftClick => handle_tray_left_click(dispatcher),
         AppEvent::TrayContextMenu => handle_tray_context_menu(dispatcher),
-        AppEvent::TimerTick => handle_timer_tick(dispatcher),
+        AppEvent::SaveTimer => handle_save_timer(dispatcher),
+        AppEvent::AutoHideTimer => handle_autohide_timer(dispatcher),
+        AppEvent::AutoRevealTimer => handle_autoreveal_timer(dispatcher),
         AppEvent::DisplayChanged => handle_display_changed(dispatcher),
         AppEvent::Wakeup => show_manager_and_refresh(dispatcher),
+        AppEvent::GracefulQuit => perform_graceful_quit(dispatcher),
+        AppEvent::TaskbarCreated => {
+            let state = dispatcher.state.borrow();
+            if let Some(tray) = &state.tray {
+                let _ = tray.re_add();
+            }
+        }
         AppEvent::ShowWarnings => show_deferred_warnings(dispatcher),
         AppEvent::FlushSilent => flush_pending_saves_silent_with_retry(dispatcher),
     }
@@ -477,14 +513,11 @@ fn touch_auto_hide_if_visible(state: &mut ControllerState, id: &str, now_ms: u64
 
 /// Filters `Visibility::Bubble` notes to only those automatically bubbled by idle auto-hide so
 /// manually collapsed bubbles stay collapsed until clicked by the user.
-pub(crate) fn collect_auto_bubbled_notes(
-    collection: &NoteCollection,
-    auto_bubbled_ids: &HashSet<NoteId>,
-) -> Vec<(NoteId, NoteRect)> {
+pub(crate) fn collect_auto_bubbled_notes(collection: &NoteCollection) -> Vec<(NoteId, NoteRect)> {
     collection
         .all()
         .iter()
-        .filter(|n| n.visibility == Visibility::Bubble && auto_bubbled_ids.contains(&n.id))
+        .filter(|n| n.visibility == Visibility::Bubble && n.auto_bubbled)
         .map(|n| (n.id.clone(), n.rect))
         .collect()
 }
@@ -496,7 +529,6 @@ pub(crate) fn apply_collapse_to_bubble_batch(
     collection: &mut NoteCollection,
     auto_hide: &mut AutoHideTracker,
     reveal_tracker: &mut DockRevealTracker,
-    auto_bubbled_ids: &mut HashSet<NoteId>,
     ids: &[NoteId],
     is_auto: bool,
     monitors_and_dpi: (&[MonitorRect], u32),
@@ -504,7 +536,7 @@ pub(crate) fn apply_collapse_to_bubble_batch(
     let (monitors, dpi) = monitors_and_dpi;
     let mut targets = Vec::with_capacity(ids.len());
     for id in ids {
-        if !collection.collapse_to_bubble(id) {
+        if !collection.collapse_to_bubble_with_mode(id, is_auto) {
             continue;
         }
         let Some(rect) = collection.get(id).map(|n| n.rect) else {
@@ -514,11 +546,6 @@ pub(crate) fn apply_collapse_to_bubble_batch(
         collection.update_rect(id, clamped);
         auto_hide.remove(id);
         reveal_tracker.remove(id);
-        if is_auto {
-            auto_bubbled_ids.insert(id.clone());
-        } else {
-            auto_bubbled_ids.remove(id);
-        }
         if let Some(snapshot) = collection.get(id).cloned() {
             targets.push((snapshot, clamped));
         }
@@ -538,7 +565,6 @@ fn collapse_notes_to_bubble(dispatcher: &Rc<Dispatcher>, ids: &[NoteId], is_auto
             collection,
             auto_hide,
             reveal_tracker,
-            auto_bubbled_ids,
             monitors,
             ..
         } = &mut *state;
@@ -546,7 +572,6 @@ fn collapse_notes_to_bubble(dispatcher: &Rc<Dispatcher>, ids: &[NoteId], is_auto
             collection,
             auto_hide,
             reveal_tracker,
-            auto_bubbled_ids,
             ids,
             is_auto,
             (monitors, dpi),
@@ -560,6 +585,7 @@ fn collapse_notes_to_bubble(dispatcher: &Rc<Dispatcher>, ids: &[NoteId], is_auto
         for (note_snapshot, clamped) in targets {
             open_or_focus_note_window(dispatcher, &note_snapshot, clamped, false);
         }
+        sync_background_timers(dispatcher);
         if !is_auto || is_manager_visible(dispatcher) {
             refresh_manager_list(dispatcher);
         }
@@ -578,14 +604,25 @@ fn hide_opacity_popup_if_targeting(dispatcher: &Rc<Dispatcher>, id: &str) {
         .as_ref()
         .and_then(OpacityPopupWindow::active_note_id)
         .is_some_and(|active_id| active_id == id);
-    if should_hide && let Some(popup) = dispatcher.state.borrow().opacity_popup.as_ref() {
-        popup.hide();
+    if should_hide {
+        hide_opacity_popup(dispatcher);
     }
 }
 
 fn hide_opacity_popup(dispatcher: &Rc<Dispatcher>) {
+    let active_id = dispatcher
+        .state
+        .borrow()
+        .opacity_popup
+        .as_ref()
+        .and_then(OpacityPopupWindow::active_note_id);
     if let Some(popup) = dispatcher.state.borrow().opacity_popup.as_ref() {
         popup.hide();
+    }
+    if let Some(id) = active_id
+        && let Some(win) = dispatcher.state.borrow().note_windows.get(&id)
+    {
+        win.set_opacity_popup_open(false);
     }
 }
 
@@ -596,6 +633,16 @@ fn open_opacity_popup_for_note(
 ) {
     let info = {
         let state = dispatcher.state.borrow();
+        if let Some((dismissed_id, dismissed_at)) = &state.last_opacity_dismiss
+            && dismissed_id == &id
+            && dismissed_at.elapsed() < OPACITY_POPUP_REOPEN_DEBOUNCE
+        {
+            return;
+        }
+        let is_dark = state
+            .manager
+            .as_ref()
+            .map_or_else(is_system_dark_mode, ManagerWindow::is_dark_mode);
         state.collection.get(&id).and_then(|note| {
             if note.visibility == Visibility::Hidden {
                 None
@@ -605,13 +652,14 @@ fn open_opacity_popup_for_note(
                     note.style.opacity,
                     note.style.theme.clone(),
                     state.settings.note_border_style,
+                    is_dark,
                     state.monitors.clone(),
                     state.opacity_popup.is_none(),
                 ))
             }
         })
     };
-    let Some((rect, opacity, theme, border_style, monitors, need_create)) = info else {
+    let Some((rect, opacity, theme, border_style, is_dark, monitors, need_create)) = info else {
         return;
     };
 
@@ -632,8 +680,36 @@ fn open_opacity_popup_for_note(
         }
     }
 
-    if let Some(popup) = dispatcher.state.borrow().opacity_popup.as_ref() {
-        popup.show_for_note(id, opacity, &theme, border_style, rect, &monitors, anchor_pt);
+    let prev_id = dispatcher
+        .state
+        .borrow()
+        .opacity_popup
+        .as_ref()
+        .and_then(OpacityPopupWindow::active_note_id);
+    if let Some(prev) = prev_id
+        && prev != id
+        && let Some(win) = dispatcher.state.borrow().note_windows.get(&prev)
+    {
+        win.set_opacity_popup_open(false);
+    }
+
+    {
+        let state = dispatcher.state.borrow();
+        if let Some(win) = state.note_windows.get(&id) {
+            win.set_opacity_popup_open(true);
+        }
+        if let Some(popup) = state.opacity_popup.as_ref() {
+            popup.show_for_note(
+                id,
+                opacity,
+                &theme,
+                border_style,
+                is_dark,
+                rect,
+                &monitors,
+                anchor_pt,
+            );
+        }
     }
 }
 
@@ -665,7 +741,16 @@ fn handle_opacity_popup_event(dispatcher: &Rc<Dispatcher>, event: OpacityPopupEv
                 save_notes_now(dispatcher);
             }
         }
-        OpacityPopupEvent::Dismissed => {
+        OpacityPopupEvent::Dismissed { id, deactivated } => {
+            {
+                let mut state = dispatcher.state.borrow_mut();
+                if deactivated {
+                    state.last_opacity_dismiss = Some((id.clone(), Instant::now()));
+                }
+                if let Some(win) = state.note_windows.get(&id) {
+                    win.set_opacity_popup_open(false);
+                }
+            }
             hide_opacity_popup(dispatcher);
         }
     }
@@ -678,7 +763,6 @@ fn hide_single_note(dispatcher: &Rc<Dispatcher>, id: NoteId, always_refresh: boo
         let mut state = dispatcher.state.borrow_mut();
         let hid = state.collection.hide_note(&id);
         state.auto_hide.remove(&id);
-        state.auto_bubbled_ids.remove(&id);
         state.reveal_tracker.remove(&id);
         hid
     };
@@ -692,6 +776,7 @@ fn hide_single_note(dispatcher: &Rc<Dispatcher>, id: NoteId, always_refresh: boo
             }
         }
         save_notes_now(dispatcher);
+        sync_background_timers(dispatcher);
         if always_refresh || is_manager_visible(dispatcher) {
             refresh_manager_list(dispatcher);
         }
@@ -713,16 +798,27 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
                 }
                 updated
             };
-            if changed && is_manager_visible(dispatcher) {
-                refresh_manager_list(dispatcher);
+            if changed {
+                sync_background_timers(dispatcher);
+                if is_manager_visible(dispatcher) {
+                    refresh_manager_list(dispatcher);
+                }
             }
         }
         NoteUiEvent::RectChanged { id, rect } => {
-            let mut state = dispatcher.state.borrow_mut();
-            let now = monotonic_ms(&state);
-            if state.collection.update_rect(&id, rect) {
-                touch_auto_hide_if_visible(&mut state, &id, now);
-                state.debouncer.mark_dirty(now);
+            let changed = {
+                let mut state = dispatcher.state.borrow_mut();
+                let now = monotonic_ms(&state);
+                if state.collection.update_rect(&id, rect) {
+                    touch_auto_hide_if_visible(&mut state, &id, now);
+                    state.debouncer.mark_dirty(now);
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                sync_background_timers(dispatcher);
             }
         }
         NoteUiEvent::Activity { id } => {
@@ -750,7 +846,6 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
                 state.collection.update_rect(&id, clamped);
                 let now = monotonic_ms(&state);
                 state.auto_hide.touch(&id, now);
-                state.auto_bubbled_ids.remove(&id);
                 state.reveal_tracker.remove(&id);
                 let note_snapshot = state.collection.get(&id).cloned();
                 note_snapshot.map(|n| (n, clamped))
@@ -758,6 +853,7 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
             if let Some((note_snapshot, clamped)) = target {
                 save_notes_now(dispatcher);
                 open_or_focus_note_window(dispatcher, &note_snapshot, clamped, true);
+                sync_background_timers(dispatcher);
                 if is_manager_visible(dispatcher) {
                     refresh_manager_list(dispatcher);
                 }
@@ -765,6 +861,30 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
         }
         NoteUiEvent::CycleTheme { id } => {
             cycle_note_theme(dispatcher, id);
+        }
+        NoteUiEvent::ToggleAlwaysOnTop { id } => {
+            flush_pending_saves_inner(dispatcher, false);
+            let next_val = {
+                let mut state = dispatcher.state.borrow_mut();
+                let Some(cur) = state.collection.get(&id).map(|n| n.always_on_top) else {
+                    return;
+                };
+                let next = !cur;
+                if state.collection.set_always_on_top(&id, next) {
+                    if let Some(win) = state.note_windows.get(&id) {
+                        win.set_always_on_top(next);
+                    }
+                    Some(next)
+                } else {
+                    None
+                }
+            };
+            if next_val.is_some() {
+                save_notes_now(dispatcher);
+                if is_manager_visible(dispatcher) {
+                    refresh_manager_list(dispatcher);
+                }
+            }
         }
         NoteUiEvent::OpenOpacityPopup { id, anchor_pt } => {
             open_opacity_popup_for_note(dispatcher, id, anchor_pt);
@@ -823,6 +943,103 @@ fn cycle_note_theme(dispatcher: &Rc<Dispatcher>, id: NoteId) {
     }
 }
 
+fn apply_and_save_settings(dispatcher: &Rc<Dispatcher>, new_settings: AppSettings, toast_after: Option<&str>) {
+    flush_pending_saves_inner(dispatcher, false);
+    let validated = new_settings.validated();
+    let prev_settings = dispatcher.state.borrow().settings.clone();
+    let save_err = dispatcher.state.borrow().store.save_settings(&validated).err();
+    let startup_err = if save_err.is_none()
+        && prev_settings.launch_on_startup != validated.launch_on_startup
+    {
+        set_launch_on_startup(validated.launch_on_startup).err()
+    } else {
+        None
+    };
+
+    let synced_settings = if save_err.is_none() {
+        let mut state = dispatcher.state.borrow_mut();
+        state.settings = validated.clone();
+        let reset_clock = (!prev_settings.auto_hide_enabled && validated.auto_hide_enabled)
+            || prev_settings.auto_hide_minutes != validated.auto_hide_minutes;
+        if reset_clock {
+            let now = monotonic_ms(&state);
+            let visible_ids: Vec<NoteId> = state
+                .collection
+                .all()
+                .iter()
+                .filter(|n| matches!(n.visibility, Visibility::Expanded | Visibility::RolledUp))
+                .map(|n| n.id.clone())
+                .collect();
+            state
+                .auto_hide
+                .reset_all(visible_ids.iter().map(String::as_str), now);
+        }
+        validated
+    } else {
+        prev_settings.clone()
+    };
+
+    let topmost_changed_ids = if save_err.is_none()
+        && prev_settings.default_always_on_top != synced_settings.default_always_on_top
+    {
+        let mut state = dispatcher.state.borrow_mut();
+        let ids = state
+            .collection
+            .apply_always_on_top_to_all(synced_settings.default_always_on_top);
+        for id in &ids {
+            if let Some(win) = state.note_windows.get(id) {
+                win.set_always_on_top(synced_settings.default_always_on_top);
+            }
+        }
+        ids
+    } else {
+        Vec::new()
+    };
+    if !topmost_changed_ids.is_empty() {
+        save_notes_now(dispatcher);
+    }
+
+    {
+        let state = dispatcher.state.borrow();
+        if prev_settings.note_border_style != synced_settings.note_border_style {
+            for win in state.note_windows.values() {
+                win.set_border_style(synced_settings.note_border_style);
+            }
+        }
+        if prev_settings.default_font_size != synced_settings.default_font_size {
+            for win in state.note_windows.values() {
+                win.set_font_size(synced_settings.default_font_size);
+            }
+        }
+        if let Some(manager) = &state.manager {
+            manager.sync_settings(&synced_settings);
+            if save_err.is_none() && startup_err.is_none() {
+                manager.notify_settings_saved();
+            } else {
+                manager.clear_saved_badge();
+            }
+        }
+    }
+
+    sync_background_timers(dispatcher);
+
+    if let Some(err) = save_err {
+        notify_toast(
+            dispatcher,
+            ToastKind::Error,
+            format!("Không thể lưu cài đặt vào settings.json: {err}"),
+        );
+    } else if let Some(err) = startup_err {
+        notify_toast(
+            dispatcher,
+            ToastKind::Warning,
+            format!("Đã lưu cài đặt nhưng không thể cập nhật khởi động cùng Windows: {err}"),
+        );
+    } else if let Some(msg) = toast_after {
+        notify_toast(dispatcher, ToastKind::Success, msg.to_string());
+    }
+}
+
 fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
     match event {
         ManagerUiEvent::SearchChanged(query) => {
@@ -854,7 +1071,6 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 state.collection.update_rect(&id, clamped);
                 let now = monotonic_ms(&state);
                 state.auto_hide.touch(&id, now);
-                state.auto_bubbled_ids.remove(&id);
                 state.reveal_tracker.remove(&id);
                 let Some(note_snapshot) = state.collection.get(&id).cloned() else {
                     return;
@@ -864,6 +1080,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             if let Some((note_snapshot, clamped)) = target {
                 save_notes_now(dispatcher);
                 open_or_focus_note_window(dispatcher, &note_snapshot, clamped, true);
+                sync_background_timers(dispatcher);
                 refresh_manager_list(dispatcher);
             }
         }
@@ -882,7 +1099,6 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 let mut state = dispatcher.state.borrow_mut();
                 let deleted = state.collection.delete_note(&id);
                 state.auto_hide.remove(&id);
-                state.auto_bubbled_ids.remove(&id);
                 state.reveal_tracker.remove(&id);
                 let removed = state.note_windows.remove(&id);
                 (deleted, removed)
@@ -891,6 +1107,7 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             drop(removed_win);
             if deleted {
                 save_notes_now(dispatcher);
+                sync_background_timers(dispatcher);
             }
             refresh_manager_list(dispatcher);
             if deleted {
@@ -943,78 +1160,15 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
             }
         }
         ManagerUiEvent::SaveSettings(new_settings) => {
-            flush_pending_saves_inner(dispatcher, false);
-            let validated = new_settings.validated();
-            let prev_settings = dispatcher.state.borrow().settings.clone();
-            let save_err = dispatcher.state.borrow().store.save_settings(&validated).err();
-            let startup_err = if save_err.is_none()
-                && prev_settings.launch_on_startup != validated.launch_on_startup
-            {
-                set_launch_on_startup(validated.launch_on_startup).err()
-            } else {
-                None
-            };
-
-            let synced_settings = if save_err.is_none() {
-                let mut state = dispatcher.state.borrow_mut();
-                state.settings = validated.clone();
-                let reset_clock = (!prev_settings.auto_hide_enabled && validated.auto_hide_enabled)
-                    || prev_settings.auto_hide_minutes != validated.auto_hide_minutes;
-                if reset_clock {
-                    let now = monotonic_ms(&state);
-                    let visible_ids: Vec<NoteId> = state
-                        .collection
-                        .all()
-                        .iter()
-                        .filter(|n| {
-                            matches!(n.visibility, Visibility::Expanded | Visibility::RolledUp)
-                        })
-                        .map(|n| n.id.clone())
-                        .collect();
-                    state
-                        .auto_hide
-                        .reset_all(visible_ids.iter().map(String::as_str), now);
-                }
-                validated
-            } else {
-                prev_settings.clone()
-            };
-
-            {
-                let state = dispatcher.state.borrow();
-                if prev_settings.note_border_style != synced_settings.note_border_style {
-                    for win in state.note_windows.values() {
-                        win.set_border_style(synced_settings.note_border_style);
-                    }
-                }
-                if prev_settings.default_font_size != synced_settings.default_font_size {
-                    for win in state.note_windows.values() {
-                        win.set_font_size(synced_settings.default_font_size);
-                    }
-                }
-                if let Some(manager) = &state.manager {
-                    manager.sync_settings(&synced_settings);
-                    if save_err.is_none() && startup_err.is_none() {
-                        manager.notify_settings_saved();
-                    } else {
-                        manager.clear_saved_badge();
-                    }
-                }
-            }
-
-            if let Some(err) = save_err {
-                notify_toast(
-                    dispatcher,
-                    ToastKind::Error,
-                    format!("Không thể lưu cài đặt vào settings.json: {err}"),
-                );
-            } else if let Some(err) = startup_err {
-                notify_toast(
-                    dispatcher,
-                    ToastKind::Warning,
-                    format!("Đã lưu cài đặt nhưng không thể cập nhật khởi động cùng Windows: {err}"),
-                );
-            }
+            apply_and_save_settings(dispatcher, new_settings, None);
+        }
+        ManagerUiEvent::ResetDefaultSettings => {
+            let defaults = AppSettings::default_for_install_mode(is_running_from_installed_dir());
+            apply_and_save_settings(
+                dispatcher,
+                defaults,
+                Some("Đã khôi phục cài đặt mặc định."),
+            );
         }
     }
 }
@@ -1027,6 +1181,27 @@ fn handle_tray_left_click(dispatcher: &Rc<Dispatcher>) {
         }
     } else {
         show_manager_and_refresh(dispatcher);
+    }
+}
+
+fn perform_graceful_quit(dispatcher: &Rc<Dispatcher>) {
+    dispatcher.quitting.set(true);
+    {
+        let mut queue = dispatcher.queue.borrow_mut();
+        let mut state = dispatcher.state.borrow_mut();
+        let now_ms = monotonic_ms(&state);
+        let now_secs = now_unix_secs();
+        let ControllerState {
+            collection,
+            debouncer,
+            ..
+        } = &mut *state;
+        apply_pending_data_events(&mut queue, collection, debouncer, now_secs, now_ms);
+    }
+    flush_pending_saves_inner(dispatcher, false);
+    // SAFETY: Requests clean exit from the UI thread's `GetMessageW` loop.
+    unsafe {
+        PostQuitMessage(0);
     }
 }
 
@@ -1059,30 +1234,83 @@ fn handle_tray_context_menu(dispatcher: &Rc<Dispatcher>) {
         }
         TrayMenuCommand::ShowAll => show_all_notes(dispatcher),
         TrayMenuCommand::HideAll => hide_all_notes(dispatcher),
-        TrayMenuCommand::Exit => {
-            dispatcher.quitting.set(true);
-            {
-                let mut queue = dispatcher.queue.borrow_mut();
-                let mut state = dispatcher.state.borrow_mut();
-                let now_ms = monotonic_ms(&state);
-                let now_secs = now_unix_secs();
-                let ControllerState {
-                    collection,
-                    debouncer,
-                    ..
-                } = &mut *state;
-                apply_pending_data_events(&mut queue, collection, debouncer, now_secs, now_ms);
-            }
-            flush_pending_saves_inner(dispatcher, false);
-            // SAFETY: Requests clean exit from the UI thread's `GetMessageW` loop.
-            unsafe {
-                PostQuitMessage(0);
-            }
+        TrayMenuCommand::Exit => perform_graceful_quit(dispatcher),
+    }
+}
+
+fn sync_background_timers(dispatcher: &Rc<Dispatcher>) {
+    let (owner_hwnd, want_save, want_autohide, want_reveal, cur_save, cur_autohide, cur_reveal) = {
+        let mut state = dispatcher.state.borrow_mut();
+        let owner = state.owner_hwnd;
+        let has_visible = state
+            .collection
+            .all()
+            .iter()
+            .any(|n| matches!(n.visibility, Visibility::Expanded | Visibility::RolledUp));
+        let has_auto_bubbled = state
+            .collection
+            .all()
+            .iter()
+            .any(|n| n.visibility == Visibility::Bubble && n.auto_bubbled);
+
+        let want_save = state.debouncer.is_dirty();
+        let want_autohide = state.settings.auto_hide_enabled && has_visible;
+        let want_reveal = has_auto_bubbled;
+
+        if !want_reveal {
+            state.reveal_tracker.clear();
+        }
+
+        let prev = (
+            state.save_timer_armed,
+            state.autohide_timer_armed,
+            state.reveal_timer_armed,
+        );
+        state.save_timer_armed = want_save;
+        state.autohide_timer_armed = want_autohide;
+        state.reveal_timer_armed = want_reveal;
+        (owner, want_save, want_autohide, want_reveal, prev.0, prev.1, prev.2)
+    };
+
+    if owner_hwnd.0.is_null() {
+        return;
+    }
+    // SAFETY: Checks `IsWindow` before arming/disarming Win32 timers on `owner_hwnd`.
+    unsafe {
+        if !IsWindow(Some(owner_hwnd)).as_bool() {
+            return;
+        }
+        if want_save {
+            let _ = SetTimer(Some(owner_hwnd), SAVE_TIMER_ID, SAVE_TIMER_DELAY_MS, None);
+        } else if cur_save {
+            let _ = KillTimer(Some(owner_hwnd), SAVE_TIMER_ID);
+        }
+
+        if want_autohide && !cur_autohide {
+            let _ = SetTimer(
+                Some(owner_hwnd),
+                AUTO_HIDE_TIMER_ID,
+                AUTO_HIDE_TIMER_INTERVAL_MS,
+                None,
+            );
+        } else if !want_autohide && cur_autohide {
+            let _ = KillTimer(Some(owner_hwnd), AUTO_HIDE_TIMER_ID);
+        }
+
+        if want_reveal && !cur_reveal {
+            let _ = SetTimer(
+                Some(owner_hwnd),
+                AUTO_REVEAL_TIMER_ID,
+                AUTO_REVEAL_TIMER_INTERVAL_MS,
+                None,
+            );
+        } else if !want_reveal && cur_reveal {
+            let _ = KillTimer(Some(owner_hwnd), AUTO_REVEAL_TIMER_ID);
         }
     }
 }
 
-fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
+fn handle_save_timer(dispatcher: &Rc<Dispatcher>) {
     let maybe_file = {
         let mut state = dispatcher.state.borrow_mut();
         let now = monotonic_ms(&state);
@@ -1101,88 +1329,72 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
             state.debouncer.mark_dirty(now);
         }
     }
+    sync_background_timers(dispatcher);
+}
 
-    let mut blocking_windows_cache: Option<Vec<MonitorRect>> = None;
-
-    // Auto-Reveal check (every >= 300 ms ONLY when at least 1 note was auto-bubbled).
+fn handle_autoreveal_timer(dispatcher: &Rc<Dispatcher>) {
     let maybe_auto_bubbled = {
-        let mut state = dispatcher.state.borrow_mut();
+        let state = dispatcher.state.borrow();
         let now = monotonic_ms(&state);
-        if now.saturating_sub(state.last_reveal_check_ms) >= AUTO_REVEAL_CHECK_INTERVAL_MS {
-            state.last_reveal_check_ms = now;
-            if state.auto_bubbled_ids.is_empty() {
-                state.reveal_tracker.clear();
-                None
-            } else {
-                let candidates =
-                    collect_auto_bubbled_notes(&state.collection, &state.auto_bubbled_ids);
-                if candidates.is_empty() {
-                    state.auto_bubbled_ids.clear();
-                    state.reveal_tracker.clear();
-                    None
-                } else {
-                    Some((now, candidates))
-                }
-            }
-        } else {
+        let candidates = collect_auto_bubbled_notes(&state.collection);
+        if candidates.is_empty() {
             None
+        } else {
+            Some((now, candidates))
         }
     };
-    if let Some((now, auto_bubbled)) = maybe_auto_bubbled {
-        let blocking_windows = blocking_windows_cache
-            .get_or_insert_with(|| enumerate_blocking_window_rects(std::process::id()));
-        let ready_ids = dispatcher.state.borrow_mut().reveal_tracker.poll_ready_to_reveal(
-            &auto_bubbled,
-            blocking_windows,
-            now,
-            AUTO_REVEAL_DELAY_MS,
-        );
-        if !ready_ids.is_empty() {
-            flush_pending_saves_inner(dispatcher, false);
-            let revealed = {
-                let mut state = dispatcher.state.borrow_mut();
-                let mut items = Vec::with_capacity(ready_ids.len());
-                for id in ready_ids {
-                    state.auto_bubbled_ids.remove(&id);
-                    if state.collection.expand_from_bubble(&id)
-                        && let Some(rect) = state.collection.get(&id).map(|n| n.rect)
-                    {
-                        let clamped = clamp_rect_to_monitors(rect, &state.monitors);
-                        state.collection.update_rect(&id, clamped);
-                        state.auto_hide.touch(&id, now);
-                        if let Some(snapshot) = state.collection.get(&id).cloned() {
-                            items.push((snapshot, clamped));
-                        }
+    let Some((now, auto_bubbled)) = maybe_auto_bubbled else {
+        sync_background_timers(dispatcher);
+        return;
+    };
+
+    let blocking_windows = enumerate_blocking_window_rects(std::process::id());
+    let ready_ids = dispatcher.state.borrow_mut().reveal_tracker.poll_ready_to_reveal(
+        &auto_bubbled,
+        &blocking_windows,
+        now,
+        AUTO_REVEAL_DELAY_MS,
+    );
+    if !ready_ids.is_empty() {
+        flush_pending_saves_inner(dispatcher, false);
+        let revealed = {
+            let mut state = dispatcher.state.borrow_mut();
+            let mut items = Vec::with_capacity(ready_ids.len());
+            for id in ready_ids {
+                if state.collection.expand_from_bubble(&id)
+                    && let Some(rect) = state.collection.get(&id).map(|n| n.rect)
+                {
+                    let clamped = clamp_rect_to_monitors(rect, &state.monitors);
+                    state.collection.update_rect(&id, clamped);
+                    state.auto_hide.touch(&id, now);
+                    if let Some(snapshot) = state.collection.get(&id).cloned() {
+                        items.push((snapshot, clamped));
                     }
                 }
-                items
-            };
-            if !revealed.is_empty() {
-                save_notes_now(dispatcher);
-                for (note, clamped) in revealed {
-                    open_or_focus_note_window(dispatcher, &note, clamped, false);
-                }
-                if is_manager_visible(dispatcher) {
-                    refresh_manager_list(dispatcher);
-                }
+            }
+            items
+        };
+        if !revealed.is_empty() {
+            save_notes_now(dispatcher);
+            for (note, clamped) in revealed {
+                open_or_focus_note_window(dispatcher, &note, clamped, false);
+            }
+            if is_manager_visible(dispatcher) {
+                refresh_manager_list(dispatcher);
             }
         }
     }
+    sync_background_timers(dispatcher);
+}
 
-    // Auto-Hide check (every >= 1000 ms; only collapses notes overlapped by another app window).
+fn handle_autohide_timer(dispatcher: &Rc<Dispatcher>) {
     let expired_ids = {
-        let mut state = dispatcher.state.borrow_mut();
+        let state = dispatcher.state.borrow();
         let now = monotonic_ms(&state);
-        if now.saturating_sub(state.last_autohide_check_ms) >= AUTO_HIDE_CHECK_INTERVAL_MS {
-            state.last_autohide_check_ms = now;
-            collect_expired_visible_ids(&state.collection, &state.auto_hide, now, &state.settings)
-        } else {
-            Vec::new()
-        }
+        collect_expired_visible_ids(&state.collection, &state.auto_hide, now, &state.settings)
     };
     if !expired_ids.is_empty() {
-        let blocking_windows = blocking_windows_cache
-            .get_or_insert_with(|| enumerate_blocking_window_rects(std::process::id()));
+        let blocking_windows = enumerate_blocking_window_rects(std::process::id());
         let covered_ids: Vec<NoteId> = {
             let state = dispatcher.state.borrow();
             expired_ids
@@ -1191,7 +1403,7 @@ fn handle_timer_tick(dispatcher: &Rc<Dispatcher>) {
                     state
                         .collection
                         .get(id)
-                        .is_some_and(|note| !is_note_area_clear(note.rect, blocking_windows))
+                        .is_some_and(|note| !is_note_area_clear(note.rect, &blocking_windows))
                 })
                 .collect()
         };
@@ -1417,7 +1629,8 @@ fn starter_rect_for_dpi(primary: MonitorRect, settings: &AppSettings, dpi: u32) 
     clamp_rect_to_monitors(raw, &[primary])
 }
 
-/// Computes a DPI-scaled cascaded note rect offset from `anchor`, clamped to `monitors`.
+/// Computes a DPI-scaled cascaded note rect offset from `anchor`, wrapping to top-left when
+/// corner-clamped on `anchor`'s monitor.
 fn cascade_rect_for_dpi(
     anchor: NoteRect,
     monitors: &[MonitorRect],
@@ -1428,13 +1641,8 @@ fn cascade_rect_for_dpi(
     let width = scale_dip(settings.default_width, safe_dpi);
     let height = scale_dip(settings.default_height, safe_dpi);
     let step = scale_dip(CASCADE_STEP_DIP, safe_dpi);
-    let raw = NoteRect {
-        x: anchor.x.saturating_add(step),
-        y: anchor.y.saturating_add(step),
-        width,
-        height,
-    };
-    clamp_rect_to_monitors(raw, monitors)
+    let margin = scale_dip(DEFAULT_SCREEN_MARGIN_DIP, safe_dpi);
+    cascade_offset_or_wrap(anchor, width, height, step, margin, monitors)
 }
 
 fn show_all_notes(dispatcher: &Rc<Dispatcher>) {
@@ -1446,10 +1654,11 @@ fn show_all_notes(dispatcher: &Rc<Dispatcher>) {
         let mut items = Vec::with_capacity(ids.len());
         for id in ids {
             state.auto_hide.touch(&id, now);
-            state.auto_bubbled_ids.remove(&id);
             state.reveal_tracker.remove(&id);
             if let Some(note) = state.collection.get(&id) {
-                let clamped = clamp_rect_to_monitors(note.rect, &state.monitors);
+                let note_dpi = dpi_for_rect(note.rect);
+                let clamped =
+                    clamp_note_rect_for_visibility(note.rect, note.visibility, &state.monitors, note_dpi);
                 state.collection.update_rect(&id, clamped);
                 if let Some(updated) = state.collection.get(&id) {
                     items.push((updated.clone(), clamped));
@@ -1463,6 +1672,7 @@ fn show_all_notes(dispatcher: &Rc<Dispatcher>) {
         for (note, clamped) in restored {
             open_or_focus_note_window(dispatcher, &note, clamped, false);
         }
+        sync_background_timers(dispatcher);
         if is_manager_visible(dispatcher) {
             refresh_manager_list(dispatcher);
         }
@@ -1478,7 +1688,6 @@ fn hide_all_notes(dispatcher: &Rc<Dispatcher>) {
         for id in &ids {
             state.auto_hide.remove(id);
         }
-        state.auto_bubbled_ids.clear();
         state.reveal_tracker.clear();
         ids
     };
@@ -1492,6 +1701,7 @@ fn hide_all_notes(dispatcher: &Rc<Dispatcher>) {
             }
         }
         save_notes_now(dispatcher);
+        sync_background_timers(dispatcher);
         if is_manager_visible(dispatcher) {
             refresh_manager_list(dispatcher);
         }
@@ -1509,13 +1719,17 @@ fn create_and_show_note_with_content(
 ) {
     let note = {
         let mut state = dispatcher.state.borrow_mut();
-        let dpi = system_dpi();
         let rect = match anchor {
             Some(anchor_rect) => {
+                let dpi = dpi_for_rect(anchor_rect);
                 cascade_rect_for_dpi(anchor_rect, &state.monitors, &state.settings, dpi)
             }
             None => {
                 let primary = primary_monitor_or_fallback(&state.monitors);
+                let dpi = dpi_for_point(
+                    primary.left.saturating_add(primary.width() / 2),
+                    primary.top.saturating_add(primary.height() / 2),
+                );
                 starter_rect_for_dpi(primary, &state.settings, dpi)
             }
         };
@@ -1561,6 +1775,7 @@ fn create_and_show_note_with_content(
         }
     }
 
+    sync_background_timers(dispatcher);
     if is_manager_visible(dispatcher) {
         refresh_manager_list(dispatcher);
     }
@@ -1751,6 +1966,7 @@ fn persist_notes_file(dispatcher: &Rc<Dispatcher>, file: &NotesFile, silent: boo
         let now = monotonic_ms(&state);
         state.debouncer.mark_dirty(now);
         drop(state);
+        sync_background_timers(dispatcher);
         notify_toast(
             dispatcher,
             ToastKind::Error,
@@ -1774,6 +1990,8 @@ fn flush_pending_saves_silent_with_retry(dispatcher: &Rc<Dispatcher>) {
             let mut state = dispatcher.state.borrow_mut();
             let now = monotonic_ms(&state);
             state.debouncer.mark_dirty(now);
+            drop(state);
+            sync_background_timers(dispatcher);
         }
     }
 }
@@ -1839,9 +2057,45 @@ fn show_deferred_warnings(dispatcher: &Rc<Dispatcher>) {
 
 fn notify_toast(dispatcher: &Rc<Dispatcher>, kind: ToastKind, message: impl Into<String>) {
     let message = message.into();
-    let state = dispatcher.state.borrow();
-    if let Some(manager) = &state.manager {
-        manager.show_toast(kind, message);
+    let (mgr_visible, need_desktop_toast, need_create_toast, is_dark, primary) = {
+        let state = dispatcher.state.borrow();
+        let mgr_visible = state
+            .manager
+            .as_ref()
+            .is_some_and(ManagerWindow::is_visible);
+        if let Some(manager) = &state.manager {
+            manager.show_toast(kind, message.clone());
+        }
+        let want_desktop = !mgr_visible && matches!(kind, ToastKind::Warning | ToastKind::Error);
+        let is_dark = state
+            .manager
+            .as_ref()
+            .map_or_else(is_system_dark_mode, ManagerWindow::is_dark_mode);
+        let primary = primary_monitor_or_fallback(&state.monitors);
+        (
+            mgr_visible,
+            want_desktop,
+            want_desktop && state.desktop_toast.is_none(),
+            is_dark,
+            primary,
+        )
+    };
+    if mgr_visible || !need_desktop_toast {
+        return;
+    }
+    if need_create_toast {
+        let sink = make_desktop_toast_sink(dispatcher);
+        if let Ok(toast_win) = DesktopToastWindow::create(sink) {
+            dispatcher.state.borrow_mut().desktop_toast = Some(toast_win);
+        }
+    }
+    let duration_ms = match kind {
+        ToastKind::Warning => 6500,
+        ToastKind::Error => 8000,
+        _ => 4000,
+    };
+    if let Some(toast_win) = dispatcher.state.borrow().desktop_toast.as_ref() {
+        toast_win.show(kind, &message, is_dark, primary, duration_ms);
     }
 }
 
@@ -1882,6 +2136,8 @@ fn create_owner_window(
     let owner_state = Box::new(OwnerWindowState {
         dispatcher: Rc::downgrade(dispatcher),
         wakeup_msg,
+        graceful_quit_msg: graceful_quit_message_id(),
+        taskbar_created_msg: taskbar_created_message_id(),
     });
     let mut create_params = CreateParams {
         state: Box::into_raw(owner_state),
@@ -1995,8 +2251,11 @@ unsafe extern "system" fn owner_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == SAVE_TIMER_ID {
-                dispatch_from_owner(hwnd, AppEvent::TimerTick);
+            match wparam.0 {
+                SAVE_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::SaveTimer),
+                AUTO_HIDE_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::AutoHideTimer),
+                AUTO_REVEAL_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::AutoRevealTimer),
+                _ => {}
             }
             LRESULT(0)
         }
@@ -2023,10 +2282,19 @@ unsafe extern "system" fn owner_wnd_proc(
             LRESULT(0)
         }
         other => {
-            let is_wakeup = owner_state(hwnd)
-                .is_some_and(|s| s.wakeup_msg != 0 && other == s.wakeup_msg);
-            if is_wakeup {
-                dispatch_from_owner(hwnd, AppEvent::Wakeup);
+            let matched = owner_state(hwnd).and_then(|s| {
+                if s.wakeup_msg != 0 && other == s.wakeup_msg {
+                    Some(AppEvent::Wakeup)
+                } else if s.graceful_quit_msg != 0 && other == s.graceful_quit_msg {
+                    Some(AppEvent::GracefulQuit)
+                } else if s.taskbar_created_msg != 0 && other == s.taskbar_created_msg {
+                    Some(AppEvent::TaskbarCreated)
+                } else {
+                    None
+                }
+            });
+            if let Some(event) = matched {
+                dispatch_from_owner(hwnd, event);
                 LRESULT(0)
             } else {
                 // SAFETY: Forward all other messages to default Win32 handling.
@@ -2272,19 +2540,14 @@ mod tests {
         };
 
         collection.create_note("auto_b".into(), rect, 100, &settings);
-        collection.collapse_to_bubble("auto_b");
+        collection.collapse_to_bubble_with_mode("auto_b", true);
         collection.create_note("manual_b".into(), rect, 100, &settings);
-        collection.collapse_to_bubble("manual_b");
+        collection.collapse_to_bubble_with_mode("manual_b", false);
         collection.create_note("expanded_id".into(), rect, 100, &settings);
         collection.create_note("hidden_id".into(), rect, 100, &settings);
         collection.hide_note("hidden_id");
 
-        let auto_ids = HashSet::from([
-            "auto_b".to_string(),
-            "expanded_id".to_string(),
-            "hidden_id".to_string(),
-        ]);
-        let candidates = collect_auto_bubbled_notes(&collection, &auto_ids);
+        let candidates = collect_auto_bubbled_notes(&collection);
         assert_eq!(candidates, vec![("auto_b".to_string(), rect)]);
     }
 
@@ -2322,7 +2585,6 @@ mod tests {
 
         let mut auto_hide = AutoHideTracker::default();
         let mut reveal_tracker = DockRevealTracker::default();
-        let mut auto_bubbled_ids = HashSet::new();
         for id in ["exp1", "exp2", "rolled"] {
             auto_hide.touch(id, 0);
         }
@@ -2343,7 +2605,6 @@ mod tests {
             &mut collection,
             &mut auto_hide,
             &mut reveal_tracker,
-            &mut auto_bubbled_ids,
             &batch_ids,
             true,
             (&[monitor], 96),
@@ -2360,14 +2621,10 @@ mod tests {
                 height: 260,
             }
         );
-        assert_eq!(
-            auto_bubbled_ids,
-            HashSet::from([
-                "exp1".to_string(),
-                "exp2".to_string(),
-                "rolled".to_string()
-            ])
-        );
+        for id in ["exp1", "exp2", "rolled"] {
+            assert!(collection.get(id).unwrap().auto_bubbled);
+        }
+        assert!(!collection.get("bubble_old").unwrap().auto_bubbled);
         assert!(
             auto_hide
                 .collect_expired(&batch_ids, 10 * 60_000, true, 1)
@@ -2380,12 +2637,10 @@ mod tests {
         );
 
         collection.create_note("manual_exp".into(), normal_rect, 100, &settings);
-        auto_bubbled_ids.insert("manual_exp".to_string());
         let manual_targets = apply_collapse_to_bubble_batch(
             &mut collection,
             &mut auto_hide,
             &mut reveal_tracker,
-            &mut auto_bubbled_ids,
             &["manual_exp".to_string()],
             false,
             (&[monitor], 96),
@@ -2395,7 +2650,7 @@ mod tests {
             collection.get("manual_exp").unwrap().visibility,
             Visibility::Bubble
         );
-        assert!(!auto_bubbled_ids.contains("manual_exp"));
+        assert!(!collection.get("manual_exp").unwrap().auto_bubbled);
     }
 
     #[test]

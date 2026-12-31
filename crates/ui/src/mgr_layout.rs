@@ -34,7 +34,7 @@ pub const SCROLLBAR_MIN_THUMB_DIP: f32 = 32.0;
 pub const CONTENT_MAX_WIDTH_DIP: f32 = 1080.0;
 pub const STUDIO_MAX_WIDTH_DIP: f32 = 920.0;
 pub const STUDIO_LEFT_MAX_WIDTH_DIP: f32 = 520.0;
-pub const STUDIO_SPLIT_BREAKPOINT_DIP: f32 = 610.0;
+pub const STUDIO_SPLIT_BREAKPOINT_DIP: f32 = 640.0;
 pub const STUDIO_GROUP_RADIUS_DIP: f32 = 12.0;
 
 pub const TITLE_MAX_CHARS: usize = 48;
@@ -203,6 +203,8 @@ pub enum ManagerHit {
     SettingBorderStyle(NoteBorderStyle),
     SettingFontSize(NoteFontSize),
     SettingOpacitySlider,
+    PreviewOpacitySlider,
+    PreviewNoteCard,
     SettingSizePreset(usize),
     SettingWidthMinus,
     SettingWidthPlus,
@@ -217,6 +219,7 @@ pub enum ManagerHit {
     SettingAutoHidePlus,
     // Studio: Data & About
     OpenDataFolder,
+    ResetDefaults,
     // Overlays (Confirm modal & toast banner)
     ModalBackdrop,
     ModalCancel,
@@ -355,6 +358,7 @@ pub struct StudioViewLayout {
     pub about_title_rect: RectF,
     pub about_version_rect: RectF,
     pub about_desc_rect: RectF,
+    pub reset_defaults_btn: RectF,
     // Scroll
     pub content_height: f32,
     pub scroll_y: f32,
@@ -1140,6 +1144,7 @@ pub fn compute_studio_view(
         about_title_rect: ZERO_RECT,
         about_version_rect: ZERO_RECT,
         about_desc_rect: ZERO_RECT,
+        reset_defaults_btn: ZERO_RECT,
         content_height: 0.0,
         scroll_y: 0.0,
         max_scroll: 0.0,
@@ -1331,15 +1336,15 @@ fn layout_studio_section_rects(
             ];
             y += font_h + group_gap;
 
-            // 4. Default Opacity for new notes (each existing note adjusts opacity individually)
-            let op_h = 116.0;
+            // 4. Default Opacity (horizontal macOS slider — new notes only; each note adjusts individually)
+            let op_h = 98.0;
             let og = RectF::from_xywh(left_x, y, left_w, op_h);
             out.opacity_group = Some(og);
             out.opacity_slider_track = RectF::from_xywh(
-                og.left + inner_pad + 4.0,
-                og.top + 16.0,
-                26.0,
-                op_h - 32.0,
+                og.left + inner_pad,
+                og.top + 42.0,
+                (og.width() - inner_pad * 2.0).max(80.0),
+                22.0,
             );
             out.opacity_apply_all_btn = ZERO_RECT;
             y += op_h + group_gap;
@@ -1508,7 +1513,13 @@ fn layout_studio_section_rects(
             out.about_title_rect = RectF::new(tx, abg.top + 22.0, tr, abg.top + 46.0);
             out.about_version_rect = RectF::new(tx, abg.top + 46.0, tr, abg.top + 66.0);
             out.about_desc_rect = RectF::new(tx, abg.top + 66.0, tr, abg.bottom - 14.0);
-            y += ab_h;
+            y += ab_h + group_gap;
+
+            // 4. Reset defaults action button
+            let reset_w = 204.0_f32.min(left_w);
+            let reset_h = 34.0;
+            out.reset_defaults_btn = RectF::from_xywh(left_x, y, reset_w, reset_h);
+            y += reset_h;
         }
     }
 
@@ -1524,6 +1535,68 @@ pub fn opacity_from_vertical_slider(y_dip: f32, track: RectF) -> u8 {
     }
     let ratio = ((track.bottom - y_dip) / h).clamp(0.0, 1.0);
     rinotes_core::settings::opacity_from_ratio(ratio)
+}
+
+/// Maps a client DIP `x` coordinate on a horizontal opacity slider track to `MIN_OPACITY..=255`.
+/// Left of track = `MIN_OPACITY`, right = `255` (opaque).
+pub fn opacity_from_horizontal_slider(x_dip: f32, track: RectF) -> u8 {
+    let w = track.width();
+    if w <= 0.0 || !x_dip.is_finite() {
+        return u8::MAX;
+    }
+    let ratio = ((x_dip - track.left) / w).clamp(0.0, 1.0);
+    rinotes_core::settings::opacity_from_ratio(ratio)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridKeyDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// Computes the next selected card index for arrow-key navigation in the responsive notes grid.
+pub fn next_grid_selection_index(
+    current: Option<usize>,
+    len: usize,
+    cols: usize,
+    dir: GridKeyDir,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let cols = cols.max(1);
+    let idx = match current {
+        Some(i) if i < len => i,
+        _ => return Some(0),
+    };
+    let next = match dir {
+        GridKeyDir::Left => idx.saturating_sub(1),
+        GridKeyDir::Right => (idx + 1).min(len - 1),
+        GridKeyDir::Up => idx.saturating_sub(cols),
+        GridKeyDir::Down => (idx + cols).min(len - 1),
+    };
+    Some(next)
+}
+
+/// Adjusts vertical scroll offset minimally so `[item_top, item_bottom]` sits inside `[viewport_top, viewport_bottom]`.
+pub fn compute_scroll_into_view(
+    current_scroll: f32,
+    viewport_top: f32,
+    viewport_bottom: f32,
+    item_top: f32,
+    item_bottom: f32,
+    max_scroll: f32,
+) -> f32 {
+    let mut next = current_scroll;
+    let margin = 12.0;
+    if item_top < viewport_top + margin {
+        next -= (viewport_top + margin) - item_top;
+    } else if item_bottom > viewport_bottom - margin {
+        next += item_bottom - (viewport_bottom - margin);
+    }
+    next.clamp(0.0, max_scroll.max(0.0))
 }
 
 fn hit_test_shell(shell: &WorkspaceShellLayout, x: f32, y: f32) -> ManagerHit {
@@ -1629,12 +1702,32 @@ pub fn hit_test_studio(layout: &StudioViewLayout, x: f32, y: f32) -> ManagerHit 
     if layout.scrollbar_track.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::ScrollbarTrack;
     }
+    if layout.section == StudioSection::Appearance
+        && layout.split_preview
+        && layout.preview_panel.is_some_and(|p| p.contains(x, y))
+    {
+        if layout.preview_opacity_track.contains(x, y) {
+            return ManagerHit::PreviewOpacitySlider;
+        }
+        if layout.preview_note_rect.contains(x, y) {
+            return ManagerHit::PreviewNoteCard;
+        }
+        return ManagerHit::None;
+    }
     if !layout.viewport_rect.contains(x, y) {
         return ManagerHit::None;
     }
 
     match layout.section {
         StudioSection::Appearance => {
+            if !layout.split_preview && layout.preview_panel.is_some() {
+                if layout.preview_opacity_track.contains(x, y) {
+                    return ManagerHit::PreviewOpacitySlider;
+                }
+                if layout.preview_note_rect.contains(x, y) {
+                    return ManagerHit::PreviewNoteCard;
+                }
+            }
             for (mode, rect) in &layout.appearance_cards {
                 if rect.contains(x, y) {
                     return ManagerHit::SettingAppearance(*mode);
@@ -1701,6 +1794,9 @@ pub fn hit_test_studio(layout: &StudioViewLayout, x: f32, y: f32) -> ManagerHit 
         StudioSection::DataAbout => {
             if layout.open_folder_btn.contains(x, y) {
                 return ManagerHit::OpenDataFolder;
+            }
+            if layout.reset_defaults_btn.contains(x, y) {
+                return ManagerHit::ResetDefaults;
             }
         }
     }
@@ -1958,6 +2054,8 @@ mod tests {
             },
             visibility: vis,
             was_rolled_up: false,
+            was_bubble: false,
+            auto_bubbled: false,
             always_on_top: true,
             style: NoteStyle::default(),
             kind: NoteKind::PlainText,
@@ -2055,6 +2153,48 @@ mod tests {
             hit_test_studio(&data, data.open_folder_btn.center_x(), data.open_folder_btn.center_y()),
             ManagerHit::OpenDataFolder
         );
+        assert_eq!(
+            hit_test_studio(&data, data.reset_defaults_btn.center_x(), data.reset_defaults_btn.center_y()),
+            ManagerHit::ResetDefaults
+        );
+        assert_eq!(
+            hit_test_studio(
+                &wide_app,
+                wide_app.preview_opacity_track.center_x(),
+                wide_app.preview_opacity_track.center_y()
+            ),
+            ManagerHit::PreviewOpacitySlider
+        );
+        assert_eq!(
+            hit_test_studio(
+                &wide_app,
+                wide_app.preview_note_rect.center_x(),
+                wide_app.preview_note_rect.center_y()
+            ),
+            ManagerHit::PreviewNoteCard
+        );
+    }
+
+    #[test]
+    fn horizontal_opacity_and_grid_navigation_helpers_behave_accurately() {
+        let track = RectF::from_xywh(100.0, 20.0, 200.0, 22.0);
+        assert_eq!(
+            opacity_from_horizontal_slider(100.0, track),
+            rinotes_core::settings::MIN_OPACITY
+        );
+        assert_eq!(opacity_from_horizontal_slider(300.0, track), 255);
+        assert_eq!(opacity_from_horizontal_slider(50.0, track), rinotes_core::settings::MIN_OPACITY);
+        assert_eq!(opacity_from_horizontal_slider(350.0, track), 255);
+
+        assert_eq!(next_grid_selection_index(None, 0, 2, GridKeyDir::Down), None);
+        assert_eq!(next_grid_selection_index(None, 5, 2, GridKeyDir::Down), Some(0));
+        assert_eq!(next_grid_selection_index(Some(0), 5, 2, GridKeyDir::Right), Some(1));
+        assert_eq!(next_grid_selection_index(Some(0), 5, 2, GridKeyDir::Down), Some(2));
+        assert_eq!(next_grid_selection_index(Some(4), 5, 2, GridKeyDir::Up), Some(2));
+        assert_eq!(next_grid_selection_index(Some(4), 5, 2, GridKeyDir::Right), Some(4));
+
+        assert_eq!(compute_scroll_into_view(0.0, 100.0, 400.0, 420.0, 500.0, 300.0), 112.0);
+        assert_eq!(compute_scroll_into_view(120.0, 100.0, 400.0, 80.0, 160.0, 300.0), 88.0);
     }
 
     #[test]

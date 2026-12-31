@@ -48,6 +48,8 @@ pub enum TrayMenuCommand {
 pub struct TrayIcon {
     owner_hwnd: HWND,
     uid: u32,
+    callback_msg: u32,
+    tooltip: String,
     _icon: OwnedHIcon,
 }
 
@@ -61,29 +63,38 @@ impl TrayIcon {
         let small_icon_px = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
         let icon = load_app_icon(small_icon_px)?;
 
+        let tray = Self {
+            owner_hwnd,
+            uid: TRAY_ICON_UID,
+            callback_msg,
+            tooltip: tooltip.to_string(),
+            _icon: icon,
+        };
+        tray.re_add()?;
+        Ok(tray)
+    }
+
+    /// Re-registers the tray icon with the Windows shell (used on initial creation and after
+    /// `TaskbarCreated` when `explorer.exe` restarts).
+    pub fn re_add(&self) -> windows::core::Result<()> {
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: owner_hwnd,
-            uID: TRAY_ICON_UID,
+            hWnd: self.owner_hwnd,
+            uID: self.uid,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-            uCallbackMessage: callback_msg,
-            hIcon: icon.get(),
+            uCallbackMessage: self.callback_msg,
+            hIcon: self._icon.get(),
             ..Default::default()
         };
-        write_truncated_utf16(&mut nid.szTip, tooltip);
+        write_truncated_utf16(&mut nid.szTip, &self.tooltip);
 
         // SAFETY: `nid` is fully initialized with `cbSize = size_of::<NOTIFYICONDATAW>()` and
-        // references a valid `HICON` kept alive by `icon` for the lifetime of `TrayIcon`.
+        // references a valid `HICON` kept alive by `self._icon` for the lifetime of `TrayIcon`.
         let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) };
         if !added.as_bool() {
             return Err(windows::core::Error::from_thread());
         }
-
-        Ok(Self {
-            owner_hwnd,
-            uid: TRAY_ICON_UID,
-            _icon: icon,
-        })
+        Ok(())
     }
 
     pub fn show_context_menu(&self, owner_hwnd: HWND) -> Option<TrayMenuCommand> {

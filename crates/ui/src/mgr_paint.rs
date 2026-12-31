@@ -1,9 +1,9 @@
 use rinotes_core::model::Visibility;
 use rinotes_core::settings::{
-    AppSettings, AppearanceMode, NOTE_SIZE_PRESETS, NoteBorderStyle, opacity_to_percent,
-    opacity_to_ratio,
+    AppSettings, AppearanceMode, NOTE_SIZE_PRESETS, NoteBorderStyle, NoteFontSize,
+    opacity_to_percent, opacity_to_ratio,
 };
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Matrix3x2, Vector2};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_PRESENT_OPTIONS_NONE, D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE, D2D1CreateFactory,
-    ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1PathGeometry, ID2D1SolidColorBrush,
+    ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
@@ -373,6 +374,12 @@ struct TextFormats {
     empty_title: IDWriteTextFormat,
     empty_body: IDWriteTextFormat,
     toast_body: IDWriteTextFormat,
+    preview_title_sm: IDWriteTextFormat,
+    preview_title_md: IDWriteTextFormat,
+    preview_title_lg: IDWriteTextFormat,
+    preview_body_sm: IDWriteTextFormat,
+    preview_body_md: IDWriteTextFormat,
+    preview_body_lg: IDWriteTextFormat,
 }
 
 impl TextFormats {
@@ -570,6 +577,60 @@ impl TextFormats {
                 DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 true,
             )?,
+            preview_title_sm: make(
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                11.5,
+                DWRITE_WORD_WRAPPING_NO_WRAP,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                true,
+            )?,
+            preview_title_md: make(
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                13.0,
+                DWRITE_WORD_WRAPPING_NO_WRAP,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                true,
+            )?,
+            preview_title_lg: make(
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                14.5,
+                DWRITE_WORD_WRAPPING_NO_WRAP,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                true,
+            )?,
+            preview_body_sm: make(
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                10.5,
+                DWRITE_WORD_WRAPPING_WRAP,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                true,
+            )?,
+            preview_body_md: make(
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                11.5,
+                DWRITE_WORD_WRAPPING_WRAP,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                true,
+            )?,
+            preview_body_lg: make(
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,
+                13.0,
+                DWRITE_WORD_WRAPPING_WRAP,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+                true,
+            )?,
         })
     }
 }
@@ -579,6 +640,7 @@ pub struct D2dManagerRenderer {
     d2d_factory: ID2D1Factory,
     formats: TextFormats,
     round_stroke: ID2D1StrokeStyle,
+    eye_geom: Option<ID2D1PathGeometry>,
     rt: Option<ID2D1HwndRenderTarget>,
     brush: Option<ID2D1SolidColorBrush>,
     logo_bitmap: Option<ID2D1Bitmap>,
@@ -606,10 +668,13 @@ impl D2dManagerRenderer {
         // SAFETY: `d2d_factory` is live and `stroke_props` is fully initialized on the stack.
         let round_stroke = unsafe { d2d_factory.CreateStrokeStyle(&stroke_props, None)? };
 
+        let eye_geom = build_centered_eye_geometry(&d2d_factory);
+
         Ok(Self {
             d2d_factory,
             formats,
             round_stroke,
+            eye_geom,
             rt: None,
             brush: None,
             logo_bitmap: None,
@@ -761,8 +826,19 @@ impl D2dManagerRenderer {
                     rt.SetDpi(safe_dpi, safe_dpi);
                     self.last_dpi = safe_dpi_u32;
                 }
-                if self.last_size != safe_size && rt.Resize(&safe_size).is_ok() {
-                    self.last_size = safe_size;
+                if self.last_size != safe_size {
+                    match rt.Resize(&safe_size) {
+                        Ok(()) => {
+                            self.last_size = safe_size;
+                        }
+                        Err(err) if err.code() == D2DERR_RECREATE_TARGET => {
+                            self.rt = None;
+                            self.brush = None;
+                            self.logo_bitmap = None;
+                            return Err(err);
+                        }
+                        Err(_) => {}
+                    }
                 }
             }
         }
@@ -978,6 +1054,7 @@ impl D2dManagerRenderer {
                 layout.preview_bubble_rect,
                 layout.preview_opacity_track,
                 state.settings,
+                state.hover,
                 pal,
             );
         }
@@ -1001,6 +1078,7 @@ impl D2dManagerRenderer {
                         layout.preview_bubble_rect,
                         layout.preview_opacity_track,
                         state.settings,
+                        state.hover,
                         pal,
                     );
                 }
@@ -1670,6 +1748,7 @@ impl D2dManagerRenderer {
         bubble_rect: RectF,
         slider_track: RectF,
         settings: &AppSettings,
+        hover: &ManagerHit,
         pal: &UiPalette,
     ) {
         fill_round_rect(rt, brush, panel, STUDIO_GROUP_RADIUS_DIP, pal.bg_preview_stage);
@@ -1777,15 +1856,35 @@ impl D2dManagerRenderer {
         fill_round_rect(rt, brush, note_shadow, 11.0, rgba(0, 0, 0, 0.14 * alpha));
         fill_round_rect(rt, brush, preview_note, 11.0, paper_col);
         stroke_round_rect(rt, brush, preview_note, 11.0, border_col, border_w);
+        if *hover == ManagerHit::PreviewNoteCard {
+            stroke_round_rect(
+                rt,
+                brush,
+                RectF::new(
+                    preview_note.left - 2.0,
+                    preview_note.top - 2.0,
+                    preview_note.right + 2.0,
+                    preview_note.bottom + 2.0,
+                ),
+                12.5,
+                with_alpha(pal.accent, 0.72),
+                1.5,
+            );
+        }
         fill_circle(rt, brush, preview_note.center_x(), preview_note.top + 1.0, 5.5, pin_col);
         stroke_circle(rt, brush, preview_note.center_x(), preview_note.top + 1.0, 5.5, border_col, 1.0);
 
+        let (title_fmt, body_fmt) = match settings.default_font_size {
+            NoteFontSize::Small => (&self.formats.preview_title_sm, &self.formats.preview_body_sm),
+            NoteFontSize::Medium => (&self.formats.preview_title_md, &self.formats.preview_body_md),
+            NoteFontSize::Large => (&self.formats.preview_title_lg, &self.formats.preview_body_lg),
+        };
         let ink = rgba(0x2B, 0x2B, 0x2B, alpha.max(0.45));
         self.draw_text(
             rt,
             brush,
             "Ghi chú mẫu",
-            &self.formats.ui_semibold,
+            title_fmt,
             RectF::new(
                 preview_note.left + 10.0,
                 preview_note.top + 12.0,
@@ -1798,8 +1897,8 @@ impl D2dManagerRenderer {
             self.draw_text(
                 rt,
                 brush,
-                "Cỡ, viền & độ mờ cập nhật trực tiếp.",
-                &self.formats.ui_small,
+                "Nhấn để đổi màu giấy; kéo thanh bên phải chỉnh độ mờ.",
+                body_fmt,
                 RectF::new(
                     preview_note.left + 10.0,
                     preview_note.top + 32.0,
@@ -1850,7 +1949,7 @@ impl D2dManagerRenderer {
             }
         }
 
-        // Miniature decorative Control-Center vertical opacity gauge
+        // Interactive Control-Center vertical opacity gauge
         if slider_track.width() > 8.0 {
             self.draw_vertical_opacity_capsule(
                 rt,
@@ -1864,6 +1963,21 @@ impl D2dManagerRenderer {
                 ),
                 pal,
             );
+            if *hover == ManagerHit::PreviewOpacitySlider {
+                stroke_round_rect(
+                    rt,
+                    brush,
+                    RectF::new(
+                        slider_track.left - 2.0,
+                        slider_track.top - 2.0,
+                        slider_track.right + 2.0,
+                        slider_track.bottom + 2.0,
+                    ),
+                    slider_track.width() * 0.5 + 2.0,
+                    with_alpha(pal.accent, 0.78),
+                    1.5,
+                );
+            }
         }
     }
 
@@ -1900,12 +2014,13 @@ impl D2dManagerRenderer {
             self.draw_group_card(rt, brush, group, pal);
             let tile = RectF::from_xywh(group.left + 14.0, group.center_y() - 11.0, 22.0, 22.0);
             self.draw_squircle_tile(rt, brush, tile, 6.0, rgb(0xE6, 0x99, 0x00), SquircleGlyph::Palette);
+            let label_right = (layout.theme_swatches[0].1.left - 10.0).max(tile.right + 20.0);
             self.draw_text(
                 rt,
                 brush,
                 "Màu giấy mặc định",
                 &self.formats.ui_medium,
-                RectF::new(tile.right + 10.0, group.top, group.left + 185.0, group.bottom),
+                RectF::new(tile.right + 10.0, group.top, label_right, group.bottom),
                 pal.text_primary,
             );
             for (theme_id, sw) in &layout.theme_swatches {
@@ -1980,15 +2095,17 @@ impl D2dManagerRenderer {
         // 3b. Editor Font Size (Nhỏ / Vừa / Lớn)
         if let Some(group) = layout.font_size_group {
             self.draw_group_card(rt, brush, group, pal);
+            let tile = RectF::from_xywh(group.left + 14.0, group.center_y() - 11.0, 22.0, 22.0);
+            self.draw_squircle_tile(rt, brush, tile, 6.0, rgb(0x58, 0x56, 0xD6), SquircleGlyph::TextSize);
             self.draw_text(
                 rt,
                 brush,
                 "Cỡ chữ ghi chú",
-                &self.formats.ui_semibold,
+                &self.formats.ui_medium,
                 RectF::new(
-                    group.left + 14.0,
+                    tile.right + 10.0,
                     group.top,
-                    layout.font_size_segments[0].1.left - 12.0,
+                    (layout.font_size_segments[0].1.left - 12.0).max(tile.right + 20.0),
                     group.bottom,
                 ),
                 pal.text_primary,
@@ -2025,36 +2142,53 @@ impl D2dManagerRenderer {
             }
         }
 
-        // 4. Default Opacity (Control-Center vertical slider — new notes only; each note adjusts individually)
+        // 4. Default Opacity (Horizontal macOS slider — new notes only; each note adjusts individually)
         if let Some(group) = layout.opacity_group {
             self.draw_group_card(rt, brush, group, pal);
             let ppal = PaperPalette::from_theme(&s.default_style.theme);
-            self.draw_vertical_opacity_capsule(
-                rt,
-                brush,
-                layout.opacity_slider_track,
-                s.default_style.opacity,
-                rgb(ppal.pin_head_rgb.0, ppal.pin_head_rgb.1, ppal.pin_head_rgb.2),
-                pal,
-            );
-
-            let tx = layout.opacity_slider_track.right + 16.0;
-            let tr = group.right - 14.0;
+            let accent_col = rgb(ppal.pin_head_rgb.0, ppal.pin_head_rgb.1, ppal.pin_head_rgb.2);
             let pct = opacity_to_percent(s.default_style.opacity);
+
+            let badge = RectF::from_xywh(group.right - 14.0 - 48.0, group.top + 12.0, 48.0, 22.0);
+            fill_round_rect(rt, brush, badge, 11.0, pal.bg_control);
             self.draw_text(
                 rt,
                 brush,
-                &format!("Độ trong suốt mặc định · {pct}%"),
-                &self.formats.ui_semibold,
-                RectF::new(tx, group.top + 18.0, tr, group.top + 40.0),
+                &format!("{pct}%"),
+                &self.formats.ui_small_center,
+                badge,
                 pal.text_primary,
             );
             self.draw_text(
                 rt,
                 brush,
-                "Chỉ áp dụng cho ghi chú tạo mới.\nMỗi tờ ghi chú chỉnh độ mờ riêng trên thanh công cụ của tờ đó hoặc chuột phải → Độ trong suốt.",
+                "Độ trong suốt mặc định",
+                &self.formats.ui_medium,
+                RectF::new(group.left + 14.0, group.top + 12.0, badge.left - 10.0, group.top + 34.0),
+                pal.text_primary,
+            );
+
+            self.draw_horizontal_opacity_slider(
+                rt,
+                brush,
+                layout.opacity_slider_track,
+                s.default_style.opacity,
+                accent_col,
+                *state.hover == ManagerHit::SettingOpacitySlider,
+                pal,
+            );
+
+            self.draw_text(
+                rt,
+                brush,
+                "Chỉ áp dụng cho ghi chú tạo mới. Chỉnh riêng trên từng tờ ghi chú.",
                 &self.formats.ui_small,
-                RectF::new(tx, group.top + 44.0, tr, group.bottom - 14.0),
+                RectF::new(
+                    group.left + 14.0,
+                    layout.opacity_slider_track.bottom + 8.0,
+                    group.right - 14.0,
+                    group.bottom - 8.0,
+                ),
                 pal.text_secondary,
             );
         }
@@ -2062,12 +2196,14 @@ impl D2dManagerRenderer {
         // 5. Default Note Size (3 Presets + Width / Height steppers)
         if let Some(group) = layout.size_group {
             self.draw_group_card(rt, brush, group, pal);
+            let tile = RectF::from_xywh(group.left + 14.0, group.top + 11.0, 22.0, 22.0);
+            self.draw_squircle_tile(rt, brush, tile, 6.0, rgb(0x30, 0xB0, 0xC7), SquircleGlyph::Resize);
             self.draw_text(
                 rt,
                 brush,
                 "Kích thước mặc định",
-                &self.formats.ui_semibold,
-                RectF::new(group.left + 14.0, group.top + 12.0, group.right - 14.0, group.top + 30.0),
+                &self.formats.ui_medium,
+                RectF::new(tile.right + 10.0, group.top + 11.0, group.right - 14.0, group.top + 33.0),
                 pal.text_primary,
             );
             let bar = RectF::new(
@@ -2205,14 +2341,32 @@ impl D2dManagerRenderer {
 
             draw_line(rt, brush, group.left + 14.0, layout.autohide_row.bottom, group.right - 14.0, layout.autohide_row.bottom, pal.border_hairline, 0.75, None);
 
-            fill_round_rect(rt, brush, layout.autohide_presets_bar, 8.0, pal.bg_control);
+            let ah_enabled = s.auto_hide_enabled;
+            let bar_bg = if ah_enabled {
+                pal.bg_control
+            } else {
+                with_alpha(pal.bg_control, 0.45)
+            };
+            fill_round_rect(rt, brush, layout.autohide_presets_bar, 8.0, bar_bg);
             for (mins, rect) in &layout.autohide_presets {
                 let active = s.auto_hide_minutes == *mins;
-                let hovered = *state.hover == ManagerHit::SettingAutoHidePreset(*mins);
+                let hovered = ah_enabled && *state.hover == ManagerHit::SettingAutoHidePreset(*mins);
                 if active {
-                    let sh = RectF::new(rect.left, rect.top + 1.0, rect.right, rect.bottom + 1.0);
-                    fill_round_rect(rt, brush, sh, 6.0, pal.shadow_soft);
-                    fill_round_rect(rt, brush, *rect, 6.0, pal.bg_control_thumb);
+                    if ah_enabled {
+                        let sh = RectF::new(rect.left, rect.top + 1.0, rect.right, rect.bottom + 1.0);
+                        fill_round_rect(rt, brush, sh, 6.0, pal.shadow_soft);
+                    }
+                    fill_round_rect(
+                        rt,
+                        brush,
+                        *rect,
+                        6.0,
+                        if ah_enabled {
+                            pal.bg_control_thumb
+                        } else {
+                            with_alpha(pal.bg_control_thumb, 0.45)
+                        },
+                    );
                 } else if hovered {
                     fill_round_rect(rt, brush, *rect, 6.0, pal.bg_hover);
                 }
@@ -2222,7 +2376,9 @@ impl D2dManagerRenderer {
                     &format!("{mins}p"),
                     &self.formats.ui_small_center,
                     *rect,
-                    if active {
+                    if !ah_enabled {
+                        with_alpha(pal.text_muted, 0.65)
+                    } else if active {
                         pal.text_primary
                     } else {
                         pal.text_secondary
@@ -2230,7 +2386,7 @@ impl D2dManagerRenderer {
                 );
             }
 
-            self.draw_stepper_row(
+            self.draw_stepper_row_enabled(
                 rt,
                 brush,
                 "Thời gian chờ tùy chỉnh",
@@ -2241,6 +2397,7 @@ impl D2dManagerRenderer {
                 layout.autohide_plus,
                 ManagerHit::SettingAutoHideMinus,
                 ManagerHit::SettingAutoHidePlus,
+                ah_enabled,
                 state.hover,
                 state.pressed,
                 pal,
@@ -2251,7 +2408,11 @@ impl D2dManagerRenderer {
                 "Khi bị cửa sổ khác che và không tương tác quá thời gian chờ, ghi chú tự thu thành bong bóng. Khi thoáng lại trên 1.5 giây, ghi chú tự mở ra.",
                 &self.formats.ui_small,
                 layout.autohide_desc,
-                pal.text_secondary,
+                if ah_enabled {
+                    pal.text_secondary
+                } else {
+                    pal.text_muted
+                },
             );
         }
     }
@@ -2334,14 +2495,14 @@ impl D2dManagerRenderer {
                 ("Ctrl + N", "Tạo ghi chú mới"),
                 ("Ctrl + F", "Tìm kiếm nhanh ghi chú"),
                 ("Ctrl + ,", "Mở trang Tùy biến Studio"),
-                ("↑ / ↓ / Enter", "Di chuyển và mở ghi chú đang chọn"),
+                ("Mũi tên / Enter", "Di chuyển, mở hoặc Delete để xóa ghi chú"),
                 ("Esc", "Xóa tìm kiếm hoặc quay về danh sách"),
             ];
             for (i, ((key, desc), row)) in shortcuts.iter().zip(layout.shortcut_rows.iter()).enumerate() {
                 if i > 0 {
                     draw_line(rt, brush, row.left, row.top, row.right, row.top, pal.border_hairline, 0.75, None);
                 }
-                let cap_w = 88.0;
+                let cap_w = 98.0;
                 let cap = RectF::from_xywh(row.left, row.center_y() - 10.5, cap_w, 21.0);
                 fill_round_rect(rt, brush, cap, 5.0, pal.bg_keycap);
                 stroke_round_rect(rt, brush, cap, 5.0, pal.border_subtle, 0.75);
@@ -2383,6 +2544,41 @@ impl D2dManagerRenderer {
                 &self.formats.ui_small,
                 layout.about_desc_rect,
                 pal.text_muted,
+            );
+        }
+
+        if layout.reset_defaults_btn.width() > 0.0 {
+            let btn = layout.reset_defaults_btn;
+            let hovered = *state.hover == ManagerHit::ResetDefaults;
+            let pressed = *state.pressed == ManagerHit::ResetDefaults;
+            fill_round_rect(
+                rt,
+                brush,
+                btn,
+                8.0,
+                if pressed {
+                    pal.bg_press
+                } else if hovered {
+                    pal.bg_hover
+                } else {
+                    pal.bg_surface
+                },
+            );
+            stroke_round_rect(
+                rt,
+                brush,
+                btn,
+                8.0,
+                if hovered { pal.border_subtle } else { pal.border_hairline },
+                1.0,
+            );
+            self.draw_text(
+                rt,
+                brush,
+                "Khôi phục cài đặt mặc định",
+                &self.formats.ui_small_center,
+                btn,
+                pal.text_secondary,
             );
         }
     }
@@ -2513,6 +2709,45 @@ impl D2dManagerRenderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn draw_horizontal_opacity_slider(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        track: RectF,
+        opacity: u8,
+        fill_color: D2D1_COLOR_F,
+        hovered: bool,
+        pal: &UiPalette,
+    ) {
+        let cy = track.center_y();
+        let rail_h = 6.0;
+        let rail = RectF::from_xywh(track.left, cy - rail_h * 0.5, track.width(), rail_h);
+        fill_round_rect(rt, brush, rail, rail_h * 0.5, pal.bg_control);
+        stroke_round_rect(rt, brush, rail, rail_h * 0.5, pal.border_hairline, 0.75);
+
+        let ratio = opacity_to_ratio(opacity).clamp(0.0, 1.0);
+        let thumb_r = 9.0;
+        let usable_w = (track.width() - thumb_r * 2.0).max(1.0);
+        let thumb_cx = track.left + thumb_r + usable_w * ratio;
+
+        let active_rail = RectF::new(rail.left, rail.top, thumb_cx.max(rail.left + rail_h), rail.bottom);
+        fill_round_rect(rt, brush, active_rail, rail_h * 0.5, fill_color);
+
+        // Soft shadow + white circular knob.
+        fill_circle(rt, brush, thumb_cx, cy + 1.5, thumb_r + 0.5, rgba(0, 0, 0, 0.16));
+        fill_circle(rt, brush, thumb_cx, cy, thumb_r, rgb(0xFF, 0xFF, 0xFF));
+        stroke_circle(
+            rt,
+            brush,
+            thumb_cx,
+            cy,
+            thumb_r,
+            if hovered { pal.accent } else { pal.border_subtle },
+            if hovered { 1.6 } else { 1.0 },
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_stepper_row(
         &self,
         rt: &ID2D1HwndRenderTarget,
@@ -2529,9 +2764,63 @@ impl D2dManagerRenderer {
         pressed: &ManagerHit,
         pal: &UiPalette,
     ) {
-        self.draw_text(rt, brush, label, &self.formats.ui_medium, label_rect, pal.text_primary);
+        self.draw_stepper_row_enabled(
+            rt,
+            brush,
+            label,
+            value_text,
+            label_rect,
+            minus_rect,
+            val_rect,
+            plus_rect,
+            minus_hit,
+            plus_hit,
+            true,
+            hover,
+            pressed,
+            pal,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_stepper_row_enabled(
+        &self,
+        rt: &ID2D1HwndRenderTarget,
+        brush: &ID2D1SolidColorBrush,
+        label: &str,
+        value_text: &str,
+        label_rect: RectF,
+        minus_rect: RectF,
+        val_rect: RectF,
+        plus_rect: RectF,
+        minus_hit: ManagerHit,
+        plus_hit: ManagerHit,
+        enabled: bool,
+        hover: &ManagerHit,
+        pressed: &ManagerHit,
+        pal: &UiPalette,
+    ) {
+        let label_col = if enabled {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        };
+        let value_col = if enabled {
+            pal.text_secondary
+        } else {
+            with_alpha(pal.text_muted, 0.70)
+        };
+        let glyph_col = if enabled {
+            pal.text_primary
+        } else {
+            with_alpha(pal.text_muted, 0.60)
+        };
+
+        self.draw_text(rt, brush, label, &self.formats.ui_medium, label_rect, label_col);
         for (r, is_plus, hit) in [(minus_rect, false, minus_hit), (plus_rect, true, plus_hit)] {
-            let bg = if *pressed == hit {
+            let bg = if !enabled {
+                with_alpha(pal.bg_control, 0.45)
+            } else if *pressed == hit {
                 pal.bg_press
             } else if *hover == hit {
                 pal.bg_hover
@@ -2541,7 +2830,7 @@ impl D2dManagerRenderer {
             fill_round_rect(rt, brush, r, 7.0, bg);
             stroke_round_rect(rt, brush, r, 7.0, pal.border_hairline, 0.75);
             if is_plus {
-                self.draw_plus_icon(rt, brush, r.center_x(), r.center_y(), 4.5, pal.text_primary);
+                self.draw_plus_icon(rt, brush, r.center_x(), r.center_y(), 4.5, glyph_col);
             } else {
                 draw_line(
                     rt,
@@ -2550,7 +2839,7 @@ impl D2dManagerRenderer {
                     r.center_y(),
                     r.center_x() + 4.5,
                     r.center_y(),
-                    pal.text_primary,
+                    glyph_col,
                     1.6,
                     Some(&self.round_stroke),
                 );
@@ -2562,7 +2851,7 @@ impl D2dManagerRenderer {
             value_text,
             &self.formats.ui_small_center,
             val_rect,
-            pal.text_secondary,
+            value_col,
         );
     }
 
@@ -2630,6 +2919,20 @@ impl D2dManagerRenderer {
             }
             SquircleGlyph::Frame => {
                 stroke_round_rect(rt, brush, RectF::from_xywh(cx - 4.8, cy - 4.2, 9.6, 8.4), 2.0, white, 1.4);
+            }
+            SquircleGlyph::TextSize => {
+                // Minimalist "T" serif-free typography glyph.
+                draw_line(rt, brush, cx - 4.5, cy - 4.0, cx + 4.5, cy - 4.0, white, 1.6, Some(&self.round_stroke));
+                draw_line(rt, brush, cx, cy - 4.0, cx, cy + 4.5, white, 1.6, Some(&self.round_stroke));
+                draw_line(rt, brush, cx - 2.0, cy + 4.5, cx + 2.0, cy + 4.5, white, 1.3, Some(&self.round_stroke));
+            }
+            SquircleGlyph::Resize => {
+                // Diagonal expand arrows.
+                draw_line(rt, brush, cx - 4.2, cy + 4.2, cx + 4.2, cy - 4.2, white, 1.4, Some(&self.round_stroke));
+                draw_line(rt, brush, cx + 1.0, cy - 4.2, cx + 4.2, cy - 4.2, white, 1.4, Some(&self.round_stroke));
+                draw_line(rt, brush, cx + 4.2, cy - 4.2, cx + 4.2, cy - 1.0, white, 1.4, Some(&self.round_stroke));
+                draw_line(rt, brush, cx - 4.2, cy + 1.0, cx - 4.2, cy + 4.2, white, 1.4, Some(&self.round_stroke));
+                draw_line(rt, brush, cx - 4.2, cy + 4.2, cx - 1.0, cy + 4.2, white, 1.4, Some(&self.round_stroke));
             }
             SquircleGlyph::Bolt => {
                 // SAFETY: `self.d2d_factory` is live and produces an owned `ID2D1PathGeometry`.
@@ -3246,26 +3549,30 @@ impl D2dManagerRenderer {
         hidden: bool,
         color: D2D1_COLOR_F,
     ) {
-        // SAFETY: `self.d2d_factory` is live and produces an owned `ID2D1PathGeometry`.
-        if let Ok(geom) = unsafe { self.d2d_factory.CreatePathGeometry() }
-            // SAFETY: `geom` is freshly created and its sink is closed before drawing.
-            && let Ok(sink) = unsafe { geom.Open() }
-        {
-            // SAFETY: Valid open sink matching figure begin/end and close lifecycle.
+        if let Some(geom) = &self.eye_geom {
+            let translate = Matrix3x2 {
+                M11: 1.0,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0,
+                M31: cx,
+                M32: cy,
+            };
+            let identity = Matrix3x2 {
+                M11: 1.0,
+                M12: 0.0,
+                M21: 0.0,
+                M22: 1.0,
+                M31: 0.0,
+                M32: 0.0,
+            };
+            // SAFETY: `rt`, `brush`, and cached `geom` are live; transform is restored to identity
+            // immediately after drawing the centered eye geometry.
             unsafe {
-                sink.BeginFigure(pt(cx - 6.6, cy), D2D1_FIGURE_BEGIN_HOLLOW);
-                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                    point1: pt(cx, cy - 5.2),
-                    point2: pt(cx + 6.6, cy),
-                });
-                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
-                    point1: pt(cx, cy + 5.2),
-                    point2: pt(cx - 6.6, cy),
-                });
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                let _ = sink.Close();
+                rt.SetTransform(&translate);
                 brush.SetColor(&color);
-                rt.DrawGeometry(&geom, brush, 1.35, Some(&self.round_stroke));
+                rt.DrawGeometry(geom, brush, 1.35, Some(&self.round_stroke));
+                rt.SetTransform(&identity);
             }
         }
         fill_circle(rt, brush, cx, cy, 1.9, color);
@@ -3318,12 +3625,36 @@ impl D2dManagerRenderer {
     }
 }
 
+fn build_centered_eye_geometry(factory: &ID2D1Factory) -> Option<ID2D1PathGeometry> {
+    // SAFETY: `factory` is live and produces an owned `ID2D1PathGeometry`.
+    let geom = unsafe { factory.CreatePathGeometry().ok()? };
+    // SAFETY: `geom` is freshly created and its sink is closed before returning.
+    let sink = unsafe { geom.Open().ok()? };
+    // SAFETY: Valid open sink matching figure begin/end and close lifecycle.
+    unsafe {
+        sink.BeginFigure(pt(-6.6, 0.0), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+            point1: pt(0.0, -5.2),
+            point2: pt(6.6, 0.0),
+        });
+        sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT {
+            point1: pt(0.0, 5.2),
+            point2: pt(-6.6, 0.0),
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close().ok()?;
+    }
+    Some(geom)
+}
+
 #[derive(Clone, Copy)]
 enum SquircleGlyph {
     Palette,
     Sliders,
     Folder,
     Frame,
+    TextSize,
+    Resize,
     Bolt,
     Pin,
     Clock,

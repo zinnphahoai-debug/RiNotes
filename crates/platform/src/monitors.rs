@@ -1,19 +1,61 @@
 use std::ffi::c_void;
 
 use rinotes_core::geometry::MonitorRect;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use rinotes_core::model::NoteRect;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromPoint, MonitorFromRect,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
+
+/// Returns the effective DPI for the monitor nearest to screen-space point `(x, y)`.
+pub fn dpi_for_point(x: i32, y: i32) -> u32 {
+    let pt = POINT { x, y };
+    // SAFETY: `MonitorFromPoint` accepts plain value parameters.
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    dpi_for_hmonitor(hmon)
+}
+
+/// Returns the effective DPI for the monitor containing the largest overlap with `rect`.
+pub fn dpi_for_rect(rect: NoteRect) -> u32 {
+    let rc = RECT {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x.saturating_add(rect.width.max(1)),
+        bottom: rect.y.saturating_add(rect.height.max(1)),
+    };
+    // SAFETY: `rc` is valid stack storage for the synchronous `MonitorFromRect` call.
+    let hmon = unsafe { MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST) };
+    dpi_for_hmonitor(hmon)
+}
+
+fn dpi_for_hmonitor(hmon: HMONITOR) -> u32 {
+    if !hmon.0.is_null() {
+        let mut dpi_x: u32 = 0;
+        let mut dpi_y: u32 = 0;
+        // SAFETY: `hmon` is valid and `dpi_x` / `dpi_y` are writable stack out-parameters.
+        if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_ok()
+            && dpi_x > 0
+        {
+            return dpi_x;
+        }
+    }
+    // SAFETY: `GetDpiForSystem` takes no pointers.
+    match unsafe { GetDpiForSystem() } {
+        0 => 96,
+        dpi => dpi,
+    }
+}
 
 /// Enumerates the work area rectangles of all active display monitors.
 pub fn enumerate_monitor_work_areas() -> Vec<MonitorRect> {

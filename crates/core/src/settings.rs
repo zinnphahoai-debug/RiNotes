@@ -169,6 +169,15 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// Returns default settings tailored to whether the binary runs from the standard installer
+    /// directory (`installed = true`) or standalone portable mode (`installed = false`).
+    pub fn default_for_install_mode(installed: bool) -> Self {
+        Self {
+            launch_on_startup: installed,
+            ..Self::default()
+        }
+    }
+
     /// Normalizes schema version, clamps dimensions, opacity, and auto-hide timeout, and restores blank style fields.
     pub fn validated(mut self) -> AppSettings {
         self.schema_version = SCHEMA_VERSION;
@@ -319,5 +328,11 @@ mod tests {
         let json = serde_json::to_string(&settings).expect("serialize");
         let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed.default_font_size, NoteFontSize::Large);
+    }
+
+    #[test]
+    fn default_for_install_mode_controls_startup_flag() {
+        assert!(!AppSettings::default_for_install_mode(false).launch_on_startup);
+        assert!(AppSettings::default_for_install_mode(true).launch_on_startup);
     }
 }

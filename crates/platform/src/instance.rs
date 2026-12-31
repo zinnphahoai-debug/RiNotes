@@ -13,8 +13,10 @@ use crate::to_wide_null;
 
 pub const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\RiNotesSingleInstance";
 pub const WAKEUP_MSG_NAME: &str = "RiNotesWakeupExistingInstance";
+pub const GRACEFUL_QUIT_MSG_NAME: &str = "RiNotesGracefulQuit";
 
 static WAKEUP_MSG_ID: OnceLock<u32> = OnceLock::new();
+static GRACEFUL_QUIT_MSG_ID: OnceLock<u32> = OnceLock::new();
 
 /// Holds the named mutex enforcing a single running instance of RiNotes.
 #[derive(Debug)]
@@ -59,6 +61,22 @@ pub fn wakeup_message_id() -> u32 {
         // SAFETY: `wide` is a valid NUL-terminated UTF-16 string alive during the call.
         unsafe { RegisterWindowMessageW(PCWSTR(wide.as_ptr())) }
     })
+}
+
+/// Returns the registered window message ID used by Setup/Uninstall to request a clean flush & exit.
+pub fn graceful_quit_message_id() -> u32 {
+    *GRACEFUL_QUIT_MSG_ID.get_or_init(|| {
+        let wide = to_wide_null(GRACEFUL_QUIT_MSG_NAME);
+        // SAFETY: `wide` is a valid NUL-terminated UTF-16 string alive during the call.
+        unsafe { RegisterWindowMessageW(PCWSTR(wide.as_ptr())) }
+    })
+}
+
+/// Returns the standard Windows `TaskbarCreated` message ID broadcast after `explorer.exe` restarts.
+pub fn taskbar_created_message_id() -> u32 {
+    let wide = to_wide_null("TaskbarCreated");
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 string alive during the call.
+    unsafe { RegisterWindowMessageW(PCWSTR(wide.as_ptr())) }
 }
 
 /// Broadcasts the wakeup window message to notify an existing RiNotes instance.

@@ -51,6 +51,30 @@ pub fn is_launch_on_startup_enabled() -> io::Result<bool> {
     has_run_entry(STARTUP_RUN_KEY, STARTUP_VALUE_NAME)
 }
 
+/// Returns `true` when the current executable lives inside `%LOCALAPPDATA%\Programs\RiNotes`.
+pub fn is_running_from_installed_dir() -> bool {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let expected_dir = Path::new(&local_app_data).join("Programs").join("RiNotes");
+    is_path_inside_dir(&exe_path, &expected_dir)
+}
+
+fn is_path_inside_dir(exe_path: &Path, dir: &Path) -> bool {
+    let Some(parent) = exe_path.parent() else {
+        return false;
+    };
+    let norm = |p: &Path| {
+        p.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_lowercase()
+    };
+    norm(parent) == norm(dir)
+}
+
 fn set_run_entry(subkey: &str, value_name: &str, command: Option<&str>) -> io::Result<()> {
     let wide_subkey = to_wide_null(subkey);
     let wide_name = to_wide_null(value_name);
@@ -231,5 +255,18 @@ mod tests {
 
         // Deleting again when the value is already absent stays Ok(()).
         set_run_entry(&subkey, STARTUP_VALUE_NAME, None).expect("delete absent value");
+    }
+
+    #[test]
+    fn is_path_inside_dir_matches_case_insensitively_and_rejects_portable() {
+        let dir = Path::new(r"C:\Users\Test\AppData\Local\Programs\RiNotes");
+        assert!(is_path_inside_dir(
+            Path::new(r"c:\users\test\appdata\local\programs\rinotes\rinotes.exe"),
+            dir
+        ));
+        assert!(!is_path_inside_dir(
+            Path::new(r"C:\Users\Test\Downloads\rinotes.exe"),
+            dir
+        ));
     }
 }

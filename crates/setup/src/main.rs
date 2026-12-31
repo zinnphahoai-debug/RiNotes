@@ -10,7 +10,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, HANDLE,
-    RPC_E_CHANGED_MODE,
+    HWND, LPARAM, RPC_E_CHANGED_MODE, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -34,15 +34,19 @@ use windows::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
     WaitForSingleObject,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT,
     SHGetKnownFolderPath, ShellExecuteW, ShellLink,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO,
-    MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, MessageBoxW, SW_SHOWNORMAL,
+    EnumWindows, GetWindowThreadProcessId, IDYES, MB_DEFBUTTON2, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_YESNO, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE,
+    MessageBoxW, PostMessageW, RegisterWindowMessageW, SW_SHOWNORMAL,
 };
-use windows::core::{GUID, Interface, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, GUID, Interface, PCWSTR, PWSTR, w};
 
 #[cfg(rinotes_bundle)]
 const RINOTES_EXE: &[u8] = include_bytes!(env!("RINOTES_EXE"));
@@ -55,9 +59,11 @@ const APP_EXE_NAME: &str = "rinotes.exe";
 const UNINSTALLER_EXE_NAME: &str = "rinotes-uninstall.exe";
 const SHORTCUT_FILE_NAME: &str = "RiNotes.lnk";
 const SHORTCUT_DESCRIPTION: &str = "RiNotes — Ghi chú nổi trên màn hình";
+const GRACEFUL_QUIT_MSG_NAME: &str = "RiNotesGracefulQuit";
 const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const UNINSTALL_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RiNotes";
 const ESTIMATED_OVERHEAD_BYTES: usize = 650_000;
+const GRACEFUL_QUIT_WAIT_MS: u32 = 2000;
 const TERMINATE_WAIT_MS: u32 = 3000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const FACILITY_WIN32_MASK: u32 = 0xFFFF_0000;
@@ -212,6 +218,13 @@ fn build_uninstall_registry_values(
             "UninstallString",
             RegValue::Sz(format!("{} --uninstall", format_quoted_exe(uninstaller_exe))),
         ),
+        (
+            "QuietUninstallString",
+            RegValue::Sz(format!(
+                "{} --uninstall --silent",
+                format_quoted_exe(uninstaller_exe)
+            )),
+        ),
         ("NoModify", RegValue::Dword(1)),
         ("NoRepair", RegValue::Dword(1)),
         ("EstimatedSize", RegValue::Dword(estimated_kb)),
@@ -333,6 +346,59 @@ fn query_process_image_path(process: HANDLE) -> Option<PathBuf> {
     }
 }
 
+struct QuitTarget {
+    pid: u32,
+    msg: u32,
+    posted: usize,
+}
+
+/// Callback invoked synchronously by `EnumWindows` to post `RiNotesGracefulQuit` to windows owned
+/// by `target.pid`.
+///
+/// # Safety
+/// `lparam` must point to a live `QuitTarget` for the duration of `EnumWindows`.
+unsafe extern "system" fn post_graceful_quit_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam.0 == 0 {
+        return BOOL(0);
+    }
+    // SAFETY: Caller `post_graceful_quit_to_pid` provides a live mutable `QuitTarget`.
+    let target = unsafe { &mut *(lparam.0 as *mut QuitTarget) };
+    let mut win_pid = 0u32;
+    // SAFETY: `hwnd` is supplied by `EnumWindows` and `win_pid` is writable stack storage.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+    }
+    if win_pid == target.pid {
+        // SAFETY: Posts a registered message with zero payload to the matching process window.
+        if unsafe { PostMessageW(Some(hwnd), target.msg, WPARAM(0), LPARAM(0)) }.is_ok() {
+            target.posted += 1;
+        }
+    }
+    BOOL(1)
+}
+
+fn post_graceful_quit_to_pid(pid: u32) -> bool {
+    let wide = to_wide_null(GRACEFUL_QUIT_MSG_NAME);
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 string alive during the call.
+    let msg = unsafe { RegisterWindowMessageW(PCWSTR(wide.as_ptr())) };
+    if msg == 0 {
+        return false;
+    }
+    let mut target = QuitTarget {
+        pid,
+        msg,
+        posted: 0,
+    };
+    // SAFETY: `&mut target` remains alive on this stack frame for synchronous `EnumWindows`.
+    unsafe {
+        let _ = EnumWindows(
+            Some(post_graceful_quit_callback),
+            LPARAM((&mut target as *mut QuitTarget) as isize),
+        );
+    }
+    target.posted > 0
+}
+
 fn stop_running_app(exe_name: &str) -> io::Result<()> {
     // SAFETY: `GetCurrentProcessId` takes no pointers and always succeeds.
     let self_pid = unsafe { GetCurrentProcessId() };
@@ -379,12 +445,21 @@ fn stop_running_app(exe_name: &str) -> io::Result<()> {
                     if let Some(image_path) = query_process_image_path(proc_handle.0)
                         && is_matching_exe_name(&image_path, exe_name)
                     {
-                        // SAFETY: `proc_handle.0` is exclusively owned, verified to belong to the
-                        // same session, and its full image filename matches `rinotes.exe`.
-                        if unsafe { TerminateProcess(proc_handle.0, 0) }.is_ok() {
+                        let mut exited_cleanly = false;
+                        if post_graceful_quit_to_pid(pid) {
                             // SAFETY: `proc_handle.0` has `PROCESS_SYNCHRONIZE`.
-                            unsafe {
-                                let _ = WaitForSingleObject(proc_handle.0, TERMINATE_WAIT_MS);
+                            let wait_res =
+                                unsafe { WaitForSingleObject(proc_handle.0, GRACEFUL_QUIT_WAIT_MS) };
+                            exited_cleanly = wait_res != WAIT_TIMEOUT;
+                        }
+                        if !exited_cleanly {
+                            // SAFETY: `proc_handle.0` is exclusively owned, verified to belong to
+                            // the same session, and failed to exit within the graceful window.
+                            if unsafe { TerminateProcess(proc_handle.0, 0) }.is_ok() {
+                                // SAFETY: `proc_handle.0` has `PROCESS_SYNCHRONIZE`.
+                                unsafe {
+                                    let _ = WaitForSingleObject(proc_handle.0, TERMINATE_WAIT_MS);
+                                }
                             }
                         }
                     }
@@ -652,7 +727,30 @@ fn has_hkcu_value(subkey: &str, name: &str) -> io::Result<bool> {
     Ok(value_type == REG_SZ && data_len > size_of::<u16>() as u32)
 }
 
-fn should_register_startup(silent: bool, settings_exists: bool, run_entry_exists: bool) -> bool {
+fn read_launch_on_startup_from_json(json: &str) -> Option<bool> {
+    let key = "\"launch_on_startup\"";
+    let key_pos = json.find(key)?;
+    let after_key = &json[key_pos + key.len()..];
+    let colon_pos = after_key.find(':')?;
+    let val = after_key[colon_pos + 1..].trim_start();
+    if val.starts_with("true") {
+        Some(true)
+    } else if val.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn should_register_startup(
+    silent: bool,
+    saved_startup: Option<bool>,
+    settings_exists: bool,
+    run_entry_exists: bool,
+) -> bool {
+    if let Some(enabled) = saved_startup {
+        return enabled;
+    }
     !(silent && settings_exists && !run_entry_exists)
 }
 
@@ -807,9 +905,13 @@ fn run_install(silent: bool) -> io::Result<()> {
 
     register_uninstall_entry(&paths, RINOTES_EXE.len())?;
 
-    let settings_exists = paths.data_dir.join("settings.json").is_file();
+    let settings_path = paths.data_dir.join("settings.json");
+    let settings_exists = settings_path.is_file();
+    let saved_startup = fs::read_to_string(&settings_path)
+        .ok()
+        .and_then(|json| read_launch_on_startup_from_json(&json));
     let run_entry_exists = has_hkcu_value(RUN_SUBKEY, APP_NAME)?;
-    if should_register_startup(silent, settings_exists, run_entry_exists) {
+    if should_register_startup(silent, saved_startup, settings_exists, run_entry_exists) {
         register_startup_entry(&paths.app_exe)?;
     }
 
@@ -880,6 +982,11 @@ fn run_uninstall(silent: bool) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    // SAFETY: Configures Per-Monitor V2 DPI awareness for crisp setup dialogs on HiDPI displays.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
     let raw_args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -992,6 +1099,13 @@ mod tests {
                 uninstaller_exe.display()
             )))
         );
+        assert_eq!(
+            find("QuietUninstallString"),
+            Some(RegValue::Sz(format!(
+                "\"{}\" --uninstall --silent",
+                uninstaller_exe.display()
+            )))
+        );
         assert_eq!(find("NoModify"), Some(RegValue::Dword(1)));
         assert_eq!(find("NoRepair"), Some(RegValue::Dword(1)));
         assert_eq!(
@@ -1044,10 +1158,22 @@ mod tests {
     }
 
     #[test]
-    fn should_register_startup_respects_disabled_autostart_on_silent_update() {
-        assert!(should_register_startup(false, true, false));
-        assert!(should_register_startup(true, false, false));
-        assert!(should_register_startup(true, true, true));
-        assert!(!should_register_startup(true, true, false));
+    fn should_register_startup_respects_saved_setting_and_silent_updates() {
+        assert_eq!(
+            read_launch_on_startup_from_json(r#"{"launch_on_startup": false}"#),
+            Some(false)
+        );
+        assert_eq!(
+            read_launch_on_startup_from_json(r#"{"launch_on_startup":true}"#),
+            Some(true)
+        );
+        assert_eq!(read_launch_on_startup_from_json(r#"{"appearance":"dark"}"#), None);
+
+        assert!(!should_register_startup(false, Some(false), true, true));
+        assert!(should_register_startup(false, Some(true), true, false));
+        assert!(should_register_startup(false, None, true, false));
+        assert!(should_register_startup(true, None, false, false));
+        assert!(should_register_startup(true, None, true, true));
+        assert!(!should_register_startup(true, None, true, false));
     }
 }

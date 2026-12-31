@@ -70,3 +70,12 @@ RiNotes/
 - **Thao tác sửa file:** Không gọi nhiều `replace_file_content` song song trên cùng 1 file (tránh corrupt UTF-8 / mất edit); sửa tuần tự hoặc dùng `write_to_file` khi viết lại file lớn.
 - **Tương thích dữ liệu:** Giữ nguyên JSON tương thích ngược tại `%LOCALAPPDATA%\RiNotes\`, không yêu cầu quyền Admin/UAC.
 - **Giao tiếp:** Trả lời ngắn gọn bằng **tiếng Việt**.
+
+## 6. Đợt nâng cấp sau rà soát User Flow (`v0.5.0` → sẵn sàng `v0.6.0`)
+- Đã hoàn tất toàn bộ hạng mục P0/P1/P2 từ kế hoạch rà soát `implementation_plan.md` (không thêm tính năng mới F1–F7):
+  - **Core & Winres:** `RT_MANIFEST` (`PerMonitorV2`, `Common-Controls v6`, `asInvoker`), `was_bubble` / `auto_bubbled` bền vững trong JSON, `default_for_install_mode`, `cascade_offset_or_wrap`, `set_always_on_top` / `apply_always_on_top_to_all`, sắp xếp tìm kiếm mới nhất trước, `DEFAULT_TITLE = "Ghi chú chưa đặt tên"`, sửa toggle checklist theo dòng logic (UTF-16 an toàn cho tiếng Việt & emoji).
+  - **Platform:** Retry `MoveFileExW` cho mã `ERROR_ACCESS_DENIED`/`ERROR_SHARING_VIOLATION`, `GRACEFUL_QUIT_MSG_ID` + `TaskbarCreated` (`TrayIcon::re_add`), `is_running_from_installed_dir`, `dpi_for_point`/`dpi_for_rect`.
+  - **UI:** `desktop_toast.rs` không cướp focus khi Manager ẩn, cache raster bong bóng & `eye_geom`, hint `•••` khi chưa hover, đồng bộ Light/Dark + debounce 250ms cho `opacity_popup`, menu chuột phải RichEdit (Undo/Cut/Copy/Paste/Select All) + `Ghim luôn trên cùng`, Studio thanh trượt ngang + Live Preview tương tác (cỡ chữ, click đổi màu, kéo độ mờ), làm mờ điều khiển auto-hide khi tắt, nút **Khôi phục cài đặt mặc định**, single-click mở thẻ rỗng, điều hướng lưới 2D + scroll-into-view + phím `Delete`, on-demand timers (`SAVE_TIMER_ID` / `AUTO_HIDE_TIMER_ID` / `AUTO_REVEAL_TIMER_ID`), khôi phục `show_all` đúng kích thước bubble/rolled-up.
+  - **Setup & CI:** `SetProcessDpiAwarenessContext`, gửi `RiNotesGracefulQuit` (đợi 2s) trước khi `TerminateProcess`, đọc `launch_on_startup` từ `settings.json`, thêm `QuietUninstallString`, cập nhật `tools/package.ps1` và trigger `push`/`pull_request` trên `main` trong `.github/workflows/release.yml`.
+- **Lưu ý kiểm thử:** VM Linux chỉ có target `x86_64-unknown-linux-gnu` nên chỉ xác minh được `cargo test -p rinotes-core -p rinotes-winres`; biên dịch/clippy/test Windows (`platform`, `ui`, `app`, `setup`) sẽ được xác minh trên GitHub Actions (`windows-latest`).
+

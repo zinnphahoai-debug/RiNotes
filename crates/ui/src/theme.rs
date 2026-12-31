@@ -626,17 +626,38 @@ pub fn paint_pinned_note(
         paint_rolled_up_title(hdc, layout, title);
     }
 
-    // Hover-only top-right capsule pill toolbar.
+    // Hover-only top-right capsule pill toolbar (or subtle 3-dot affordance hint while resting).
     if show_hover_buttons {
         paint_hover_buttons(hdc, layout, hovered_zone, null_pen, palette, border_color);
+    } else if !rolled_up {
+        paint_subtle_toolbar_hint(hdc, layout, null_pen, palette);
     }
 
     // Protruding push-pin drawn last so it overlaps the top card border cleanly.
     paint_push_pin(hdc, layout, null_pen, palette, border_color, border_w);
 }
 
+#[derive(Hash, PartialEq, Eq)]
+struct BubbleCacheKey {
+    width: i32,
+    height: i32,
+    dpi: u32,
+    paper_rgb: (u8, u8, u8),
+    hover_rgb: (u8, u8, u8),
+    outline_rgb: (u8, u8, u8),
+    pin_head_rgb: (u8, u8, u8),
+    classic: bool,
+    hovered: bool,
+}
+
+thread_local! {
+    static BUBBLE_PIXEL_CACHE: std::cell::RefCell<std::collections::HashMap<BubbleCacheKey, Vec<u8>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 /// Paints a sleek, minimalist floating circular pastel bubble displaying a crisp anti-aliased
-/// sticky-note glyph (matching the macOS-inspired Live Preview bubble).
+/// sticky-note glyph (matching the macOS-inspired Live Preview bubble). Results are cached per
+/// `(size, dpi, palette, hovered)` to avoid recomputing 4x4 supersampling on every repaint.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_bubble_note(
     hdc: HDC,
@@ -652,7 +673,63 @@ pub fn paint_bubble_note(
     }
 
     let safe_dpi = if dpi == 0 { 96 } else { dpi };
-    let _ = border_style;
+    let key = BubbleCacheKey {
+        width,
+        height,
+        dpi: safe_dpi,
+        paper_rgb: palette.paper_rgb,
+        hover_rgb: palette.hover_rgb,
+        outline_rgb: palette.outline_rgb,
+        pin_head_rgb: palette.pin_head_rgb,
+        classic: border_style == NoteBorderStyle::Classic,
+        hovered,
+    };
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let blit_cached = |pixels: &[u8]| {
+        // SAFETY: `hdc` is valid and `pixels` holds exactly `width * height * 4` bytes matching `bmi`.
+        unsafe {
+            let _ = StretchDIBits(
+                hdc,
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                width,
+                height,
+                Some(pixels.as_ptr().cast()),
+                &bmi,
+                DIB_RGB_COLORS,
+                SRCCOPY,
+            );
+        }
+    };
+
+    let hit = BUBBLE_PIXEL_CACHE.with(|cache| {
+        if let Some(pixels) = cache.borrow().get(&key) {
+            blit_cached(pixels);
+            true
+        } else {
+            false
+        }
+    });
+    if hit {
+        return;
+    }
 
     let key_r = (COLORKEY_TRANSPARENT.0 & 0xFF) as u8;
     let key_g = ((COLORKEY_TRANSPARENT.0 >> 8) & 0xFF) as u8;
@@ -674,10 +751,6 @@ pub fn paint_bubble_note(
     let line_rgb = (0x5E, 0x56, 0x4A);
     let highlight_rgb = (255u8, 255u8, 255u8);
 
-    // Build a top-down 32-bpp BGRA buffer matching the bubble window size.
-    // The outer edge snaps cleanly to `COLORKEY_TRANSPARENT` (no fuzzy magenta halo),
-    // while every interior ring, rounded card, header bar, and text line is 4x-supersampled
-    // silky smooth directly onto the pastel bubble surface.
     let w_usize = width as usize;
     let h_usize = height as usize;
     let mut pixels = vec![0u8; w_usize * h_usize * 4];
@@ -822,36 +895,46 @@ pub fn paint_bubble_note(
         }
     }
 
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            biHeight: -height,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    blit_cached(&pixels);
+    BUBBLE_PIXEL_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() > 32 {
+            map.clear();
+        }
+        map.insert(key, pixels);
+    });
+}
 
-    // SAFETY: `hdc` is valid and `pixels` holds exactly `width * height * 4` bytes matching `bmi`.
-    unsafe {
-        let _ = StretchDIBits(
-            hdc,
-            0,
-            0,
-            width,
-            height,
-            0,
-            0,
-            width,
-            height,
-            Some(pixels.as_ptr().cast()),
-            &bmi,
-            DIB_RGB_COLORS,
-            SRCCOPY,
-        );
+fn paint_subtle_toolbar_hint(
+    hdc: HDC,
+    layout: &NoteLayoutMetrics,
+    null_pen: HGDIOBJ,
+    palette: &PaperPalette,
+) {
+    let pill = layout.hover_pill_rect;
+    if pill.width() <= 16 || pill.height() <= 8 {
+        return;
+    }
+    let hint_rgb = blend_rgb(palette.paper_rgb, palette.outline_rgb, 0.42);
+    let hint_col = rgb_colorref(hint_rgb.0, hint_rgb.1, hint_rgb.2);
+    // SAFETY: Creating solid brush for subtle 3-dot affordance hint; owned by RAII guard.
+    let dot_brush = OwnedHBrush(unsafe { CreateSolidBrush(hint_col) });
+    let r = scale_dip(2, layout.dpi).max(1);
+    let step = scale_dip(6, layout.dpi).max(4);
+    let cy = (pill.top + pill.bottom) / 2;
+    let right_cx = pill.right - scale_dip(7, layout.dpi);
+
+    let _bg = SelectedGdiObject::select(hdc, dot_brush.0.into());
+    let _pg = SelectedGdiObject::select(hdc, null_pen);
+    for i in 0..3 {
+        let cx = right_cx - i * step;
+        if cx - r < layout.pin_rect.right + 4 {
+            break;
+        }
+        // SAFETY: `hdc` is valid with `dot_brush` and `null_pen` selected.
+        unsafe {
+            let _ = Ellipse(hdc, cx - r, cy - r, cx + r + 1, cy + r + 1);
+        }
     }
 }
 

@@ -56,7 +56,7 @@ static POPUP_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 pub enum OpacityPopupEvent {
     Preview { id: NoteId, opacity: u8 },
     Commit { id: NoteId, opacity: u8 },
-    Dismissed,
+    Dismissed { id: NoteId, deactivated: bool },
 }
 
 /// Callback sink invoked synchronously on the UI thread for opacity slider interactions.
@@ -211,6 +211,7 @@ struct PopupInner {
     committed_opacity: u8,
     theme_name: String,
     border_style: NoteBorderStyle,
+    is_dark: bool,
     dpi: u32,
     layout: PopupLayout,
     badge_font: OwnedHFont,
@@ -252,6 +253,7 @@ impl OpacityPopupWindow {
                 committed_opacity: u8::MAX,
                 theme_name: "pastel_yellow".to_string(),
                 border_style: NoteBorderStyle::SoftMac,
+                is_dark: false,
                 dpi,
                 layout: compute_popup_layout(w, h, dpi),
                 badge_font: create_ui_font(dpi, 9, true),
@@ -322,12 +324,16 @@ impl OpacityPopupWindow {
         opacity: u8,
         theme_name: &str,
         border_style: NoteBorderStyle,
+        is_dark: bool,
         anchor: NoteRect,
         monitors: &[MonitorRect],
         preferred_pt: Option<(i32, i32)>,
     ) {
         let clamped = opacity.clamp(MIN_OPACITY, u8::MAX);
-        let dpi = system_dpi();
+        let dpi = match preferred_pt {
+            Some((px, py)) => rinotes_platform::monitors::dpi_for_point(px, py),
+            None => rinotes_platform::monitors::dpi_for_rect(anchor),
+        };
         let rect = compute_popup_rect(anchor, monitors, dpi, preferred_pt);
 
         if let Some(state) = window_state(self.hwnd) {
@@ -338,6 +344,7 @@ impl OpacityPopupWindow {
             inner.committed_opacity = clamped;
             inner.theme_name = theme_name.to_string();
             inner.border_style = border_style;
+            inner.is_dark = is_dark;
             inner.dragging = false;
             if inner.dpi != dpi {
                 inner.dpi = dpi;
@@ -541,15 +548,26 @@ fn paint_popup(hwnd: HWND) {
             inner.opacity,
             PaperPalette::from_theme(&inner.theme_name),
             inner.border_style,
+            inner.is_dark,
             inner.badge_font.0,
         )
     });
-    let Some((layout, opacity, palette, border_style, badge_hfont)) = snapshot else {
+    let Some((layout, opacity, palette, border_style, is_dark, badge_hfont)) = snapshot else {
         return;
     };
 
     let border_color = palette.border_colorref_for(border_style);
     let border_w = PaperPalette::border_thickness_for(border_style, layout.dpi);
+    let (badge_bg, track_bg, text_color, sun_dot_color) = if is_dark {
+        (
+            rgb_colorref(0x2C, 0x2C, 0x2E),
+            rgb_colorref(0x3A, 0x3A, 0x3D),
+            rgb_colorref(0xF5, 0xF5, 0xF7),
+            rgb_colorref(0xE5, 0xE5, 0xEA),
+        )
+    } else {
+        (COLOR_BADGE_BG, COLOR_TRACK_BG, COLOR_TEXT, COLOR_SUN_DOT)
+    };
 
     let draw_scene = |target: HDC| {
         // SAFETY: Creating solid brushes/pen wrapped in RAII guards.
@@ -566,15 +584,15 @@ fn paint_popup(hwnd: HWND) {
         }
 
         // SAFETY: `CreateSolidBrush` takes a plain `COLORREF` value; ownership transfers to RAII.
-        let badge_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_BADGE_BG) });
+        let badge_brush = OwnedHBrush(unsafe { CreateSolidBrush(badge_bg) });
         // SAFETY: See above.
-        let track_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_TRACK_BG) });
+        let track_brush = OwnedHBrush(unsafe { CreateSolidBrush(track_bg) });
         // SAFETY: See above.
         let fill_brush = OwnedHBrush(unsafe { CreateSolidBrush(palette.pin_head_colorref()) });
         // SAFETY: See above.
         let handle_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_HANDLE_HIGHLIGHT) });
         // SAFETY: See above.
-        let sun_brush = OwnedHBrush(unsafe { CreateSolidBrush(COLOR_SUN_DOT) });
+        let sun_brush = OwnedHBrush(unsafe { CreateSolidBrush(sun_dot_color) });
         // SAFETY: `CreatePen` takes value parameters; ownership transfers to RAII.
         let outline_pen = OwnedHPen(unsafe { CreatePen(PS_INSIDEFRAME, border_w, border_color) });
         // SAFETY: `GetStockObject(NULL_PEN)` returns a permanent stock object (must not be deleted).
@@ -607,7 +625,7 @@ fn paint_popup(hwnd: HWND) {
             // SAFETY: `target`, `wide`, and `text_rc` are valid for `DrawTextW`.
             unsafe {
                 let _ = SetBkMode(target, TRANSPARENT);
-                let _ = SetTextColor(target, COLOR_TEXT);
+                let _ = SetTextColor(target, text_color);
                 let _ = DrawTextW(
                     target,
                     &mut wide,
@@ -856,7 +874,16 @@ unsafe extern "system" fn popup_wnd_proc(
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             if vk == VK_ESCAPE.0 {
-                emit_event(hwnd, OpacityPopupEvent::Dismissed);
+                let id = window_state(hwnd)
+                    .map(|s| s.inner.borrow().note_id.clone())
+                    .unwrap_or_default();
+                emit_event(
+                    hwnd,
+                    OpacityPopupEvent::Dismissed {
+                        id,
+                        deactivated: false,
+                    },
+                );
                 return LRESULT(0);
             }
             if vk == VK_UP.0 {
@@ -872,9 +899,18 @@ unsafe extern "system" fn popup_wnd_proc(
         }
         WM_ACTIVATE => {
             if loword(wparam.0) == WA_INACTIVE as u16 {
-                let should_dismiss = window_state(hwnd).is_some_and(|s| s.inner.borrow().active);
-                if should_dismiss {
-                    emit_event(hwnd, OpacityPopupEvent::Dismissed);
+                let dismiss_id = window_state(hwnd).and_then(|s| {
+                    let inner = s.inner.borrow();
+                    inner.active.then(|| inner.note_id.clone())
+                });
+                if let Some(id) = dismiss_id {
+                    emit_event(
+                        hwnd,
+                        OpacityPopupEvent::Dismissed {
+                            id,
+                            deactivated: true,
+                        },
+                    );
                 }
             }
             // SAFETY: Delegate default activation handling to Win32.

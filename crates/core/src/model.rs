@@ -103,6 +103,10 @@ pub struct Note {
     pub visibility: Visibility,
     #[serde(default)]
     pub was_rolled_up: bool,
+    #[serde(default)]
+    pub was_bubble: bool,
+    #[serde(default)]
+    pub auto_bubbled: bool,
     #[serde(default = "default_true")]
     pub always_on_top: bool,
     #[serde(default)]
@@ -159,6 +163,8 @@ mod tests {
         assert_eq!(note.visibility, Visibility::Expanded);
         assert!(note.always_on_top);
         assert!(!note.was_rolled_up);
+        assert!(!note.was_bubble);
+        assert!(!note.auto_bubbled);
         assert_eq!(note.style.shape, "classic_pin");
         assert_eq!(note.style.pin_style, "push_pin");
         assert_eq!(note.style.theme, "pastel_yellow");
@@ -189,6 +195,8 @@ mod tests {
                     },
                     visibility: Visibility::RolledUp,
                     was_rolled_up: true,
+                    was_bubble: false,
+                    auto_bubbled: false,
                     always_on_top: false,
                     style: NoteStyle {
                         shape: "rounded".to_string(),
@@ -221,6 +229,8 @@ mod tests {
                     },
                     visibility: Visibility::Hidden,
                     was_rolled_up: false,
+                    was_bubble: true,
+                    auto_bubbled: true,
                     always_on_top: true,
                     style: NoteStyle::default(),
                     kind: NoteKind::PlainText,

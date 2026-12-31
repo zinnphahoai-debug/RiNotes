@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 const RT_VERSION: u16 = 16;
+const RT_MANIFEST: u16 = 24;
 const APP_ICON_GROUP_ID: u16 = 1;
 const VERSION_INFO_ID: u16 = 1;
+const APP_MANIFEST_ID: u16 = 1;
 const RES_HEADER_SIZE: u32 = 32;
 const LANG_EN_US: u16 = 0x0409;
 const CODEPAGE_UNICODE: u16 = 0x04B0;
 const MEM_ICON: u16 = 0x1010;
 const MEM_GROUP_ICON: u16 = 0x1030;
 const MEM_VERSION: u16 = 0x0030;
+const MEM_MANIFEST: u16 = 0x0030;
 
 /// Metadata strings embedded in a Win32 `VS_VERSION_INFO` resource block.
 pub struct VersionMetadata<'a> {
@@ -106,6 +109,19 @@ pub fn build_win32_res(ico: &[u8], meta: &VersionMetadata<'_>) -> Vec<u8> {
         LANG_EN_US,
     );
     res.extend_from_slice(&version_info);
+    pad_to_4(&mut res);
+
+    let manifest = build_app_manifest_xml(meta.internal_name, meta.pkg_version);
+    let manifest_bytes = manifest.as_bytes();
+    write_res_header(
+        &mut res,
+        manifest_bytes.len() as u32,
+        RT_MANIFEST,
+        APP_MANIFEST_ID,
+        MEM_MANIFEST,
+        LANG_EN_US,
+    );
+    res.extend_from_slice(manifest_bytes);
     pad_to_4(&mut res);
 
     res
@@ -239,6 +255,73 @@ fn build_vs_version_info(meta: &VersionMetadata<'_>) -> Vec<u8> {
         "VS_VERSION_INFO",
         &fixed,
         &[string_file_info, var_file_info],
+    )
+}
+
+fn xml_escape_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Builds a UTF-8 Windows application manifest enabling Common Controls v6, `asInvoker`
+/// execution level, Windows 10/11 compatibility, and Per-Monitor DPI Awareness V2.
+pub fn build_app_manifest_xml(name: &str, version: &str) -> String {
+    let (major, minor, patch, build) = parse_version_quad(version);
+    let safe_name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    let identity_name = if safe_name.is_empty() {
+        "RiNotes".to_string()
+    } else {
+        safe_name
+    };
+    let ver = format!("{major}.{minor}.{patch}.{build}");
+    let escaped_name = xml_escape_attr(&identity_name);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="{ver}" processorArchitecture="*" name="{escaped_name}" type="win32"/>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#
     )
 }
 
@@ -384,7 +467,7 @@ mod tests {
             let res = build_win32_res(&ico, &meta);
             let records = parse_res_records(&res);
             assert_eq!(records[0], (0, 0, 0));
-            assert_eq!(records.len(), 1 + icon_count + 2);
+            assert_eq!(records.len(), 1 + icon_count + 3);
             for idx in 0..icon_count {
                 assert_eq!(records[1 + idx].0, RT_ICON);
                 assert_eq!(records[1 + idx].1, (idx + 1) as u16);
@@ -397,8 +480,24 @@ mod tests {
             assert_eq!(ver_rec.0, RT_VERSION);
             assert_eq!(ver_rec.1, VERSION_INFO_ID);
             assert!(ver_rec.2 > 0);
+            let manifest_rec = records[3 + icon_count];
+            assert_eq!(manifest_rec.0, RT_MANIFEST);
+            assert_eq!(manifest_rec.1, APP_MANIFEST_ID);
+            assert!(manifest_rec.2 > 0);
             assert!(contains_subslice(&res, &utf16_le(meta.file_description)));
             assert!(contains_subslice(&res, &utf16_le(meta.original_filename)));
+            assert!(contains_subslice(&res, b"PerMonitorV2"));
         }
+    }
+
+    #[test]
+    fn build_app_manifest_xml_contains_dpi_v2_as_invoker_and_comctl6() {
+        let xml = build_app_manifest_xml("rinotes", "0.6.0-rc.1");
+        assert!(xml.contains("version=\"0.6.0.0\""));
+        assert!(xml.contains("name=\"rinotes\""));
+        assert!(xml.contains("Microsoft.Windows.Common-Controls"));
+        assert!(xml.contains("level=\"asInvoker\""));
+        assert!(xml.contains("<dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">PerMonitorV2</dpiAwareness>"));
+        assert!(xml.contains("{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"));
     }
 }
