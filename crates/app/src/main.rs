@@ -27,6 +27,22 @@ fn show_error(message: &str) {
     }
 }
 
+fn acquire_single_instance(wait_after_update: bool) -> std::io::Result<Option<SingleInstanceGuard>> {
+    if !wait_after_update {
+        return SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX_NAME);
+    }
+    for attempt in 0..66 {
+        match SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX_NAME)? {
+            Some(guard) => return Ok(Some(guard)),
+            None if attempt < 65 => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            None => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
 fn main() -> ExitCode {
     // SAFETY: Setting process DPI awareness takes a predefined system handle constant and must
     // run before creating any windows. Errors are ignored if already set by a manifest.
@@ -34,7 +50,11 @@ fn main() -> ExitCode {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    let _instance_guard = match SingleInstanceGuard::acquire(SINGLE_INSTANCE_MUTEX_NAME) {
+    rinotes_platform::updater::cleanup_stale_update_artifacts();
+
+    let wait_after_update = std::env::args_os().skip(1).any(|arg| arg == "--after-update");
+
+    let _instance_guard = match acquire_single_instance(wait_after_update) {
         Ok(Some(guard)) => guard,
         Ok(None) => {
             broadcast_wakeup();

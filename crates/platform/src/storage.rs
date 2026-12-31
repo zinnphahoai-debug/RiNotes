@@ -357,7 +357,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use rinotes_core::model::{Note, NoteKind, NoteRect, NoteStyle, SCHEMA_VERSION, Visibility};
+    use rinotes_core::model::{Note, NoteRect, NoteStyle, SCHEMA_VERSION, Visibility};
     use rinotes_core::settings::{MAX_NOTE_HEIGHT, MIN_NOTE_WIDTH, MIN_OPACITY};
 
     use super::*;
@@ -412,8 +412,6 @@ mod tests {
                 auto_bubbled: false,
                 always_on_top: true,
                 style: NoteStyle::default(),
-                kind: NoteKind::PlainText,
-                checklist: Vec::new(),
             }],
         }
     }

@@ -71,7 +71,7 @@ const FACILITY_WIN32_PREFIX: u32 = 0x8007_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
-    Install { silent: bool },
+    Install { silent: bool, relaunch: bool },
     Uninstall { silent: bool },
 }
 
@@ -168,12 +168,14 @@ where
 {
     let mut silent = false;
     let mut uninstall = false;
+    let mut relaunch = false;
 
     for arg in args {
         let flag = arg.as_ref();
         match flag {
             "--silent" => silent = true,
             "--uninstall" => uninstall = true,
+            "--relaunch" => relaunch = true,
             other if other.starts_with("--") => {
                 return Err(format!("Tham số không hợp lệ: {other}"));
             }
@@ -184,9 +186,12 @@ where
     }
 
     if uninstall {
+        if relaunch {
+            return Err("Không thể dùng --relaunch cùng với --uninstall".to_string());
+        }
         Ok(Mode::Uninstall { silent })
     } else {
-        Ok(Mode::Install { silent })
+        Ok(Mode::Install { silent, relaunch })
     }
 }
 
@@ -858,7 +863,7 @@ fn schedule_self_cleanup(uninstaller_exe: &Path, install_dir: &Path) -> io::Resu
     Ok(())
 }
 
-fn run_install(silent: bool) -> io::Result<()> {
+fn run_install(silent: bool, relaunch: bool) -> io::Result<()> {
     if RINOTES_EXE.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -915,8 +920,10 @@ fn run_install(silent: bool) -> io::Result<()> {
         register_startup_entry(&paths.app_exe)?;
     }
 
-    if !silent {
+    if !silent || relaunch {
         launch_app(&paths.app_exe, &paths.install_dir)?;
+    }
+    if !silent {
         let done = format!(
             "Đã cài đặt RiNotes v{APP_VERSION} thành công!\n\n\
              • Biểu tượng RiNotes đã được tạo trên Desktop.\n\
@@ -1004,7 +1011,7 @@ fn main() -> ExitCode {
     };
 
     let (result, silent) = match mode {
-        Mode::Install { silent } => (run_install(silent), silent),
+        Mode::Install { silent, relaunch } => (run_install(silent, relaunch), silent),
         Mode::Uninstall { silent } => (run_uninstall(silent), silent),
     };
 
@@ -1027,11 +1034,24 @@ mod tests {
     fn parse_cli_args_handles_default_silent_uninstall_and_rejects_unknown() {
         assert_eq!(
             parse_cli_args([] as [&str; 0]),
-            Ok(Mode::Install { silent: false })
+            Ok(Mode::Install {
+                silent: false,
+                relaunch: false
+            })
         );
         assert_eq!(
             parse_cli_args(["--silent"]),
-            Ok(Mode::Install { silent: true })
+            Ok(Mode::Install {
+                silent: true,
+                relaunch: false
+            })
+        );
+        assert_eq!(
+            parse_cli_args(["--silent", "--relaunch"]),
+            Ok(Mode::Install {
+                silent: true,
+                relaunch: true
+            })
         );
         assert_eq!(
             parse_cli_args(["--uninstall"]),
@@ -1045,6 +1065,7 @@ mod tests {
             parse_cli_args(["--silent", "--uninstall"]),
             Ok(Mode::Uninstall { silent: true })
         );
+        assert!(parse_cli_args(["--uninstall", "--relaunch"]).is_err());
         assert!(parse_cli_args(["--unknown"]).is_err());
         assert!(parse_cli_args(["--silent", "--bogus"]).is_err());
         assert!(parse_cli_args(["positional"]).is_err());

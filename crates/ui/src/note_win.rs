@@ -7,9 +7,7 @@ use std::sync::OnceLock;
 use rinotes_core::geometry::{BUBBLE_SIZE_DIP, ROLLED_UP_HEIGHT_DIP};
 use rinotes_core::model::{Note, NoteId, NoteRect, Visibility};
 use rinotes_core::settings::{MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH, NoteBorderStyle, NoteFontSize};
-use rinotes_core::store::{
-    CHECKBOX_UNCHECKED, DEFAULT_TITLE_MAX_CHARS, derive_title, toggle_checklist_in_text,
-};
+use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
 use rinotes_platform::raii::{OwnedHBitmap, OwnedHFont, OwnedHMenu};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -31,18 +29,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowTextW, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT,
     HTTOP, HTTOPLEFT, HTTOPRIGHT, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-    IDC_HAND, IsWindow, LWA_ALPHA, LWA_COLORKEY, LoadCursorW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
-    MF_STRING, MINMAXINFO, MoveWindow, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOW,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-    SetCursor, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    IDC_HAND, IsWindow, LWA_ALPHA, LWA_COLORKEY, LoadCursorW, MF_SEPARATOR, MF_STRING, MINMAXINFO,
+    MoveWindow, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetCursor,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
     SetWindowTextW, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_COMMAND, WM_CONTEXTMENU, WM_COPY, WM_CUT,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST,
-    WM_NCLBUTTONDBLCLK, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_NULL, WM_PAINT,
-    WM_PASTE, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
-    WS_VSCROLL, WindowFromPoint,
+    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_COMMAND, WM_CONTEXTMENU, WM_DPICHANGED,
+    WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, WS_VSCROLL, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -56,11 +53,6 @@ use crate::to_wide_null;
 const NOTE_WINDOW_CLASS: PCWSTR = w!("RiNotesFloatingNoteWindow");
 
 // RichEdit message constants declared directly to avoid pulling in `Win32_UI_Controls_RichEdit`.
-const EM_GETSEL: u32 = 0x00B0;
-const EM_SETSEL: u32 = 0x00B1;
-const EM_REPLACESEL: u32 = 0x00C2;
-const EM_CANUNDO: u32 = 0x00C6;
-const EM_UNDO: u32 = 0x00C7;
 const EM_SETBKGNDCOLOR: u32 = 0x0443;
 const EM_SETEVENTMASK: u32 = 0x0445;
 const EM_SETTEXTMODE: u32 = 0x0459;
@@ -69,20 +61,7 @@ const ENM_CHANGE: isize = 0x0000_0001;
 const EN_SETFOCUS: u32 = 0x0100;
 
 const CMD_NEW_NOTE: usize = 1;
-const CMD_COLLAPSE_BUBBLE: usize = 2;
-const CMD_HIDE_NOTE: usize = 3;
-const CMD_OPEN_MANAGER: usize = 4;
-const CMD_EXPAND_BUBBLE: usize = 5;
-const CMD_OPACITY: usize = 6;
-const CMD_CYCLE_THEME: usize = 7;
-const CMD_INSERT_CHECKLIST: usize = 8;
-const CMD_TOGGLE_CHECKLIST: usize = 9;
-const CMD_TOGGLE_TOPMOST: usize = 10;
-const CMD_EDIT_UNDO: usize = 11;
-const CMD_EDIT_CUT: usize = 12;
-const CMD_EDIT_COPY: usize = 13;
-const CMD_EDIT_PASTE: usize = 14;
-const CMD_EDIT_SELECT_ALL: usize = 15;
+const CMD_OPEN_MANAGER: usize = 2;
 const BUBBLE_DRAG_THRESHOLD_PX: i32 = 5;
 
 static RICHEDIT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
@@ -101,7 +80,6 @@ pub enum NoteUiEvent {
     CollapseToBubble { id: NoteId },
     ExpandFromBubble { id: NoteId },
     CycleTheme { id: NoteId },
-    ToggleAlwaysOnTop { id: NoteId },
     OpenOpacityPopup { id: NoteId, anchor_pt: Option<(i32, i32)> },
     HideRequested { id: NoteId },
     NewNoteFrom { id: NoteId },
@@ -1019,85 +997,15 @@ fn emit_event(hwnd: HWND, build_event: impl FnOnce(NoteId) -> NoteUiEvent) {
     }
 }
 
-fn show_context_menu(hwnd: HWND, from_editor: bool, explicit_pt: Option<(i32, i32)>) {
-    let Some((visibility, always_on_top, editor_hwnd)) = window_state(hwnd).map(|s| {
-        let inner = s.inner.borrow();
-        (inner.visibility, inner.always_on_top, inner.editor_hwnd)
-    }) else {
-        return;
-    };
-
+fn show_context_menu(hwnd: HWND, explicit_pt: Option<(i32, i32)>) {
     // SAFETY: `CreatePopupMenu` takes no pointers; ownership transfers immediately to `OwnedHMenu`.
     let Ok(raw_menu) = (unsafe { CreatePopupMenu() }) else {
         return;
     };
     let menu = OwnedHMenu::new(raw_menu);
 
-    if visibility == Visibility::Bubble {
-        if !append_menu_item(menu.get(), CMD_EXPAND_BUBBLE, "Mở rộng ghi chú")
-            || !append_menu_item(menu.get(), CMD_CYCLE_THEME, "Đổi màu giấy")
-            || !append_menu_item(menu.get(), CMD_OPACITY, "Độ trong suốt...")
-            || !append_menu_item_checked(
-                menu.get(),
-                CMD_TOGGLE_TOPMOST,
-                "Ghim luôn trên cùng",
-                always_on_top,
-            )
-            || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn hẳn")
-            || !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
-        {
-            return;
-        }
-    } else {
-        if from_editor && !editor_hwnd.0.is_null() {
-            // SAFETY: `EM_CANUNDO` is a safe read-only query on `editor_hwnd`.
-            let can_undo = unsafe {
-                SendMessageW(editor_hwnd, EM_CANUNDO, Some(WPARAM(0)), Some(LPARAM(0)))
-            }
-            .0 != 0;
-            let mut sel_start: u32 = 0;
-            let mut sel_end: u32 = 0;
-            // SAFETY: `EM_GETSEL` writes two `u32` offsets onto stack locals.
-            unsafe {
-                let _ = SendMessageW(
-                    editor_hwnd,
-                    EM_GETSEL,
-                    Some(WPARAM((&mut sel_start as *mut u32) as usize)),
-                    Some(LPARAM((&mut sel_end as *mut u32) as isize)),
-                );
-            }
-            let has_sel = sel_end > sel_start;
-
-            if !append_menu_item_enabled(menu.get(), CMD_EDIT_UNDO, "Hoàn tác", can_undo)
-                || !append_menu_item_enabled(menu.get(), CMD_EDIT_CUT, "Cắt", has_sel)
-                || !append_menu_item_enabled(menu.get(), CMD_EDIT_COPY, "Sao chép", has_sel)
-                || !append_menu_item(menu.get(), CMD_EDIT_PASTE, "Dán")
-                || !append_menu_item(menu.get(), CMD_EDIT_SELECT_ALL, "Chọn tất cả")
-            {
-                return;
-            }
-            // SAFETY: `menu.get()` is valid; `MF_SEPARATOR` ignores the text pointer.
-            if unsafe { AppendMenuW(menu.get(), MF_SEPARATOR, 0, PCWSTR::null()) }.is_err() {
-                return;
-            }
-        }
-
-        if !append_menu_item(menu.get(), CMD_INSERT_CHECKLIST, "Chèn mục checklist (☐)")
-            || !append_menu_item(menu.get(), CMD_TOGGLE_CHECKLIST, "Đánh dấu / Bỏ tick dòng")
-            || !append_menu_item(menu.get(), CMD_CYCLE_THEME, "Đổi màu giấy")
-            || !append_menu_item(menu.get(), CMD_OPACITY, "Độ trong suốt...")
-            || !append_menu_item_checked(
-                menu.get(),
-                CMD_TOGGLE_TOPMOST,
-                "Ghim luôn trên cùng",
-                always_on_top,
-            )
-            || !append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng")
-            || !append_menu_item(menu.get(), CMD_HIDE_NOTE, "Ẩn ghi chú")
-            || !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
-        {
-            return;
-        }
+    if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới") {
+        return;
     }
     // SAFETY: `menu.get()` is a valid menu handle; `MF_SEPARATOR` ignores the text pointer.
     if unsafe { AppendMenuW(menu.get(), MF_SEPARATOR, 0, PCWSTR::null()) }.is_err() {
@@ -1143,127 +1051,9 @@ fn show_context_menu(hwnd: HWND, from_editor: bool, explicit_pt: Option<(i32, i3
     }
 
     match cmd.0 as usize {
-        CMD_EDIT_UNDO if !editor_hwnd.0.is_null() => {
-            // SAFETY: `editor_hwnd` is a valid RichEdit control.
-            unsafe {
-                let _ = SendMessageW(editor_hwnd, EM_UNDO, Some(WPARAM(0)), Some(LPARAM(0)));
-                let _ = SetFocus(Some(editor_hwnd));
-            }
-        }
-        CMD_EDIT_CUT if !editor_hwnd.0.is_null() => {
-            // SAFETY: `editor_hwnd` is a valid RichEdit control.
-            unsafe {
-                let _ = SendMessageW(editor_hwnd, WM_CUT, Some(WPARAM(0)), Some(LPARAM(0)));
-                let _ = SetFocus(Some(editor_hwnd));
-            }
-        }
-        CMD_EDIT_COPY if !editor_hwnd.0.is_null() => {
-            // SAFETY: `editor_hwnd` is a valid RichEdit control.
-            unsafe {
-                let _ = SendMessageW(editor_hwnd, WM_COPY, Some(WPARAM(0)), Some(LPARAM(0)));
-                let _ = SetFocus(Some(editor_hwnd));
-            }
-        }
-        CMD_EDIT_PASTE if !editor_hwnd.0.is_null() => {
-            // SAFETY: `editor_hwnd` is a valid RichEdit control.
-            unsafe {
-                let _ = SendMessageW(editor_hwnd, WM_PASTE, Some(WPARAM(0)), Some(LPARAM(0)));
-                let _ = SetFocus(Some(editor_hwnd));
-            }
-        }
-        CMD_EDIT_SELECT_ALL if !editor_hwnd.0.is_null() => {
-            // SAFETY: `editor_hwnd` is a valid RichEdit control; `(0, -1)` selects all text.
-            unsafe {
-                let _ = SendMessageW(editor_hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                let _ = SetFocus(Some(editor_hwnd));
-            }
-        }
-        CMD_EXPAND_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::ExpandFromBubble { id }),
         CMD_NEW_NOTE => emit_event(hwnd, |id| NoteUiEvent::NewNoteFrom { id }),
-        CMD_INSERT_CHECKLIST => insert_checklist_at_caret(hwnd),
-        CMD_TOGGLE_CHECKLIST => toggle_checklist_at_caret(hwnd),
-        CMD_CYCLE_THEME => emit_event(hwnd, |id| NoteUiEvent::CycleTheme { id }),
-        CMD_TOGGLE_TOPMOST => emit_event(hwnd, |id| NoteUiEvent::ToggleAlwaysOnTop { id }),
-        CMD_OPACITY => emit_event(hwnd, |id| NoteUiEvent::OpenOpacityPopup {
-            id,
-            anchor_pt: Some((pt.x, pt.y)),
-        }),
-        CMD_COLLAPSE_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::CollapseToBubble { id }),
-        CMD_HIDE_NOTE => emit_event(hwnd, |id| NoteUiEvent::HideRequested { id }),
         CMD_OPEN_MANAGER => emit_event(hwnd, |_| NoteUiEvent::OpenManager),
         _ => {}
-    }
-}
-
-fn insert_checklist_at_caret(hwnd: HWND) {
-    let Some(editor_hwnd) = window_state(hwnd).map(|s| s.inner.borrow().editor_hwnd) else {
-        return;
-    };
-    if editor_hwnd.0.is_null() {
-        return;
-    }
-    let wide = to_wide_null(CHECKBOX_UNCHECKED);
-    // SAFETY: `editor_hwnd` is a valid RichEdit control and `wide` is NUL-terminated UTF-16 alive
-    // for the synchronous `EM_REPLACESEL` send; `WPARAM(1)` makes it undoable via Ctrl+Z.
-    unsafe {
-        let _ = SendMessageW(
-            editor_hwnd,
-            EM_REPLACESEL,
-            Some(WPARAM(1)),
-            Some(LPARAM(wide.as_ptr() as isize)),
-        );
-        let _ = SetFocus(Some(editor_hwnd));
-    }
-}
-
-fn toggle_checklist_at_caret(hwnd: HWND) {
-    let Some(editor_hwnd) = window_state(hwnd).map(|s| s.inner.borrow().editor_hwnd) else {
-        return;
-    };
-    if editor_hwnd.0.is_null() {
-        return;
-    }
-    let mut sel_start: u32 = 0;
-    let mut sel_end: u32 = 0;
-    // SAFETY: `editor_hwnd` is valid; `EM_GETSEL` writes two `u32` character offsets on the stack.
-    unsafe {
-        let _ = SendMessageW(
-            editor_hwnd,
-            EM_GETSEL,
-            Some(WPARAM((&mut sel_start as *mut u32) as usize)),
-            Some(LPARAM((&mut sel_end as *mut u32) as isize)),
-        );
-    }
-
-    // `read_editor_text` normalizes `\r\n` / `\r` to single `\n`, matching RichEdit's internal
-    // single-UTF-16-code-unit line break offset used by `EM_GETSEL` / `EM_SETSEL`.
-    let full_text = read_editor_text(editor_hwnd);
-    let (start_u, end_u, toggled, next_caret) =
-        toggle_checklist_in_text(&full_text, sel_start as usize);
-    let toggled_wide = to_wide_null(&toggled);
-
-    // SAFETY: Selects the exact logical paragraph (immune to visual word-wrap), replaces it with
-    // undo support (`WPARAM(1)`), and restores the caret position cleanly.
-    unsafe {
-        let _ = SendMessageW(
-            editor_hwnd,
-            EM_SETSEL,
-            Some(WPARAM(start_u)),
-            Some(LPARAM(end_u as isize)),
-        );
-        let _ = SendMessageW(
-            editor_hwnd,
-            EM_REPLACESEL,
-            Some(WPARAM(1)),
-            Some(LPARAM(toggled_wide.as_ptr() as isize)),
-        );
-        let _ = SendMessageW(
-            editor_hwnd,
-            EM_SETSEL,
-            Some(WPARAM(next_caret)),
-            Some(LPARAM(next_caret as isize)),
-        );
-        let _ = SetFocus(Some(editor_hwnd));
     }
 }
 
@@ -1272,39 +1062,9 @@ fn append_menu_item(
     id: usize,
     label: &str,
 ) -> bool {
-    append_menu_item_enabled(menu, id, label, true)
-}
-
-fn append_menu_item_enabled(
-    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
-    id: usize,
-    label: &str,
-    enabled: bool,
-) -> bool {
     let wide = to_wide_null(label);
-    let flags = if enabled {
-        MF_STRING
-    } else {
-        MF_STRING | MF_GRAYED
-    };
     // SAFETY: `menu` is valid and `wide` is a NUL-terminated UTF-16 buffer alive during this call.
-    unsafe { AppendMenuW(menu, flags, id, PCWSTR(wide.as_ptr())) }.is_ok()
-}
-
-fn append_menu_item_checked(
-    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
-    id: usize,
-    label: &str,
-    checked: bool,
-) -> bool {
-    let wide = to_wide_null(label);
-    let flags = if checked {
-        MF_STRING | MF_CHECKED
-    } else {
-        MF_STRING
-    };
-    // SAFETY: `menu` is valid and `wide` is a NUL-terminated UTF-16 buffer alive during this call.
-    unsafe { AppendMenuW(menu, flags, id, PCWSTR(wide.as_ptr())) }.is_ok()
+    unsafe { AppendMenuW(menu, MF_STRING, id, PCWSTR(wide.as_ptr())) }.is_ok()
 }
 
 fn paint_double_buffered(hwnd: HWND) {
@@ -1853,7 +1613,7 @@ unsafe extern "system" fn note_wnd_proc(
             LRESULT(0)
         }
         WM_NCRBUTTONUP | WM_RBUTTONUP => {
-            show_context_menu(hwnd, false, None);
+            show_context_menu(hwnd, None);
             LRESULT(0)
         }
         WM_CONTEXTMENU => {
@@ -1878,7 +1638,7 @@ unsafe extern "system" fn note_wnd_proc(
             } else {
                 Some((sx, sy))
             };
-            show_context_menu(hwnd, from_editor, explicit_pt);
+            show_context_menu(hwnd, explicit_pt);
             LRESULT(0)
         }
         WM_GETMINMAXINFO => {

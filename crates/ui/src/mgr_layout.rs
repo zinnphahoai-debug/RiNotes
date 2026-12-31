@@ -1,10 +1,6 @@
 use rinotes_core::model::{Note, NoteId, Visibility};
-use rinotes_core::settings::{
-    AUTO_HIDE_PRESETS, AppearanceMode, NOTE_SIZE_PRESETS, NoteBorderStyle, NoteFontSize,
-};
+use rinotes_core::settings::AUTO_HIDE_PRESETS;
 use rinotes_core::store::derive_title;
-
-use crate::theme::THEME_IDS;
 
 pub const DEFAULT_MANAGER_WIDTH_DIP: i32 = 920;
 pub const DEFAULT_MANAGER_HEIGHT_DIP: i32 = 640;
@@ -32,10 +28,8 @@ pub const SCROLLBAR_RESERVE_DIP: f32 = 10.0;
 pub const SCROLLBAR_MIN_THUMB_DIP: f32 = 32.0;
 
 pub const CONTENT_MAX_WIDTH_DIP: f32 = 1080.0;
-pub const STUDIO_MAX_WIDTH_DIP: f32 = 920.0;
-pub const STUDIO_LEFT_MAX_WIDTH_DIP: f32 = 520.0;
-pub const STUDIO_SPLIT_BREAKPOINT_DIP: f32 = 640.0;
-pub const STUDIO_GROUP_RADIUS_DIP: f32 = 12.0;
+pub const SETTINGS_MAX_WIDTH_DIP: f32 = 600.0;
+pub const GROUP_RADIUS_DIP: f32 = 12.0;
 
 pub const TITLE_MAX_CHARS: usize = 48;
 pub const PREVIEW_MAX_CHARS: usize = 180;
@@ -54,7 +48,6 @@ const TOGGLE_W: f32 = 38.0;
 const TOGGLE_H: f32 = 22.0;
 const STEPPER_BTN_SIZE: f32 = 28.0;
 const STEPPER_VAL_W: f32 = 54.0;
-const SWATCH_SIZE: f32 = 28.0;
 const SUBBAR_HEIGHT_DIP: f32 = 34.0;
 
 /// Logical DIP rectangle with half-open `[left, right) x [top, bottom)` containment semantics.
@@ -113,33 +106,6 @@ pub enum ManagerTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StudioSection {
-    Appearance,
-    Behavior,
-    DataAbout,
-}
-
-impl StudioSection {
-    pub const ALL: [Self; 3] = [Self::Appearance, Self::Behavior, Self::DataAbout];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Appearance => "Giao diện & Phong cách",
-            Self::Behavior => "Hành vi & Tự động ẩn",
-            Self::DataAbout => "Dữ liệu & Phím tắt",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Appearance => "Giao diện",
-            Self::Behavior => "Hành vi",
-            Self::DataAbout => "Dữ liệu",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VisibilityFilter {
     All,
     Expanded,
@@ -183,7 +149,6 @@ pub enum ManagerHit {
     None,
     ToggleSidebar,
     SelectFilter(VisibilityFilter),
-    SelectStudioSection(StudioSection),
     NewNote,
     OpenSettings,
     BackToNotes,
@@ -197,27 +162,15 @@ pub enum ManagerHit {
     CardToggleVisibility(NoteId),
     ScrollbarThumb,
     ScrollbarTrack,
-    // Studio: Appearance
-    SettingAppearance(AppearanceMode),
-    SettingTheme(String),
-    SettingBorderStyle(NoteBorderStyle),
-    SettingFontSize(NoteFontSize),
-    SettingOpacitySlider,
-    PreviewOpacitySlider,
-    PreviewNoteCard,
-    SettingSizePreset(usize),
-    SettingWidthMinus,
-    SettingWidthPlus,
-    SettingHeightMinus,
-    SettingHeightPlus,
-    // Studio: Behavior
+    // Settings (single scrollable page)
+    SettingLightModeToggle,
     SettingStartupToggle,
     SettingTopmostToggle,
     SettingAutoHideToggle,
     SettingAutoHidePreset(u32),
     SettingAutoHideMinus,
     SettingAutoHidePlus,
-    // Studio: Data & About
+    UpdateAction,
     OpenDataFolder,
     ResetDefaults,
     // Overlays (Confirm modal & toast banner)
@@ -240,8 +193,8 @@ pub struct SidebarLayout {
     pub search_clear_btn: Option<RectF>,
     pub notes_heading_rect: RectF,
     pub filter_rows: [(VisibilityFilter, RectF, usize); 4],
-    pub studio_heading_rect: RectF,
-    pub studio_rows: [(StudioSection, RectF); 3],
+    pub settings_heading_rect: RectF,
+    pub settings_row: RectF,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -300,45 +253,19 @@ pub struct NotesViewLayout {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct StudioViewLayout {
+pub struct SettingsViewLayout {
     pub shell: WorkspaceShellLayout,
-    pub section: StudioSection,
-    pub compact_segment_bar: Option<RectF>,
-    pub compact_segments: Option<[(StudioSection, RectF); 3]>,
     pub viewport_rect: RectF,
-    pub split_preview: bool,
-    pub preview_panel: Option<RectF>,
-    pub preview_note_rect: RectF,
-    pub preview_bubble_rect: RectF,
-    pub preview_opacity_track: RectF,
-    // Appearance section
-    pub appearance_group: Option<RectF>,
-    pub appearance_cards: [(AppearanceMode, RectF); 3],
-    pub appearance_header_rect: RectF,
-    pub theme_group: Option<RectF>,
-    pub theme_swatches: [(String, RectF); 5],
-    pub border_group: Option<RectF>,
-    pub border_segments: [(NoteBorderStyle, RectF); 2],
-    pub font_size_group: Option<RectF>,
-    pub font_size_segments: [(NoteFontSize, RectF); 3],
-    pub opacity_group: Option<RectF>,
-    pub opacity_slider_track: RectF,
-    pub opacity_apply_all_btn: RectF,
-    pub size_group: Option<RectF>,
-    pub size_presets: [(usize, RectF); 3],
-    pub width_minus: RectF,
-    pub width_plus: RectF,
-    pub width_value: RectF,
-    pub height_minus: RectF,
-    pub height_plus: RectF,
-    pub height_value: RectF,
-    // Behavior section
-    pub startup_group: Option<RectF>,
+    // 1. General toggles (Light mode, Startup, Always on top)
+    pub general_group: RectF,
+    pub light_mode_row: RectF,
+    pub light_mode_toggle: RectF,
     pub startup_row: RectF,
     pub startup_toggle: RectF,
     pub topmost_row: RectF,
     pub topmost_toggle: RectF,
-    pub autohide_group: Option<RectF>,
+    // 2. Smart Auto-Hide
+    pub autohide_group: RectF,
     pub autohide_row: RectF,
     pub autohide_toggle: RectF,
     pub autohide_presets_bar: RectF,
@@ -347,17 +274,21 @@ pub struct StudioViewLayout {
     pub autohide_plus: RectF,
     pub autohide_value: RectF,
     pub autohide_desc: RectF,
-    // Data & About section
-    pub data_group: Option<RectF>,
+    // 3. Version & Auto-Update
+    pub update_group: RectF,
+    pub update_logo_rect: RectF,
+    pub update_title_rect: RectF,
+    pub update_version_rect: RectF,
+    pub update_status_rect: RectF,
+    pub update_btn: RectF,
+    // 4. Data folder
+    pub data_group: RectF,
     pub data_path_rect: RectF,
     pub open_folder_btn: RectF,
-    pub shortcuts_group: Option<RectF>,
+    // 5. Keyboard shortcuts
+    pub shortcuts_group: RectF,
     pub shortcut_rows: [RectF; 5],
-    pub about_group: Option<RectF>,
-    pub about_logo_rect: RectF,
-    pub about_title_rect: RectF,
-    pub about_version_rect: RectF,
-    pub about_desc_rect: RectF,
+    // 6. Reset defaults
     pub reset_defaults_btn: RectF,
     // Scroll
     pub content_height: f32,
@@ -567,13 +498,13 @@ fn build_sidebar_layout(
         (filter, row, filter_counts[idx])
     });
 
-    let studio_heading_rect = RectF::from_xywh(inner_left + 6.0, y + 16.0, inner_w - 6.0, 18.0);
-    let mut sy = studio_heading_rect.bottom + 4.0;
-    let studio_rows = StudioSection::ALL.map(|sec| {
-        let row = RectF::from_xywh(inner_left, sy, inner_w, SIDEBAR_ROW_HEIGHT);
-        sy += SIDEBAR_ROW_HEIGHT + SIDEBAR_ROW_GAP;
-        (sec, row)
-    });
+    let settings_heading_rect = RectF::from_xywh(inner_left + 6.0, y + 16.0, inner_w - 6.0, 18.0);
+    let settings_row = RectF::from_xywh(
+        inner_left,
+        settings_heading_rect.bottom + 4.0,
+        inner_w,
+        SIDEBAR_ROW_HEIGHT,
+    );
 
     SidebarLayout {
         rect,
@@ -584,8 +515,8 @@ fn build_sidebar_layout(
         search_clear_btn,
         notes_heading_rect,
         filter_rows,
-        studio_heading_rect,
-        studio_rows,
+        settings_heading_rect,
+        settings_row,
     }
 }
 
@@ -967,16 +898,16 @@ pub fn compute_notes_view(
     }
 }
 
-/// Computes the 2-column Customization Studio layout with a pinned Live Preview Studio when wide.
-pub fn compute_studio_view(
+/// Computes the single vertically scrollable Settings view merging Appearance toggle, Behavior,
+/// Updates, Data folder, Shortcuts, and Reset Defaults.
+pub fn compute_settings_view(
     width: f32,
     height: f32,
-    section: StudioSection,
     scroll_y: f32,
     sidebar_override: Option<bool>,
     has_search_text: bool,
     filter_counts: [usize; 4],
-) -> StudioViewLayout {
+) -> SettingsViewLayout {
     let shell = build_shell(
         width,
         height,
@@ -987,37 +918,7 @@ pub fn compute_studio_view(
         has_search_text,
     );
 
-    let mut viewport_top = TOOLBAR_HEIGHT_DIP + 2.0;
-    let (compact_segment_bar, compact_segments) = if !shell.sidebar_visible {
-        let left = shell.main_rect.left + COMPACT_PAD_DIP;
-        let w = (shell.main_rect.width() - COMPACT_PAD_DIP * 2.0).max(80.0);
-        let bar = RectF::from_xywh(left, viewport_top + 4.0, w, SUBBAR_HEIGHT_DIP - 2.0);
-        let seg_w = (bar.width() - 6.0).max(30.0) / 3.0;
-        let arr = [
-            (
-                StudioSection::Appearance,
-                RectF::from_xywh(bar.left + 3.0, bar.top + 3.0, seg_w, bar.height() - 6.0),
-            ),
-            (
-                StudioSection::Behavior,
-                RectF::from_xywh(bar.left + 3.0 + seg_w, bar.top + 3.0, seg_w, bar.height() - 6.0),
-            ),
-            (
-                StudioSection::DataAbout,
-                RectF::from_xywh(
-                    bar.left + 3.0 + seg_w * 2.0,
-                    bar.top + 3.0,
-                    seg_w,
-                    bar.height() - 6.0,
-                ),
-            ),
-        ];
-        viewport_top = bar.bottom + 8.0;
-        (Some(bar), Some(arr))
-    } else {
-        (None, None)
-    };
-
+    let viewport_top = TOOLBAR_HEIGHT_DIP + 2.0;
     let viewport_rect = RectF::new(
         shell.main_rect.left,
         viewport_top,
@@ -1030,97 +931,21 @@ pub fn compute_studio_view(
         COMPACT_PAD_DIP
     };
 
-    let split_preview = section == StudioSection::Appearance
-        && shell.main_rect.width() >= STUDIO_SPLIT_BREAKPOINT_DIP;
-
     let inner_avail = (viewport_rect.width() - pad_x * 2.0 - SCROLLBAR_RESERVE_DIP).max(200.0);
-    let content_total_w = inner_avail.min(STUDIO_MAX_WIDTH_DIP);
-    let content_left = viewport_rect.left + pad_x + (inner_avail - content_total_w) * 0.5;
+    let col_w = inner_avail.min(SETTINGS_MAX_WIDTH_DIP);
+    let col_x = viewport_rect.left + pad_x + (inner_avail - col_w) * 0.5;
 
-    let (left_x, left_w, preview_panel) = if split_preview {
-        let preview_gap = 18.0;
-        let preview_w = (content_total_w * 0.37).clamp(224.0, 290.0);
-        let lw = (content_total_w - preview_w - preview_gap)
-            .clamp(220.0, STUDIO_LEFT_MAX_WIDTH_DIP);
-        let pair_w = lw + preview_gap + preview_w;
-        let lx = viewport_rect.left + pad_x + (inner_avail - pair_w) * 0.5;
-        let panel_top = viewport_rect.top + 10.0;
-        let panel_h = (viewport_rect.height() - 26.0).clamp(260.0, 460.0);
-        let panel = RectF::from_xywh(lx + lw + preview_gap, panel_top, preview_w, panel_h);
-        (lx, lw, Some(panel))
-    } else {
-        let lw = content_total_w.min(STUDIO_LEFT_MAX_WIDTH_DIP + 60.0);
-        let lx = content_left + (content_total_w - lw) * 0.5;
-        (lx, lw, None)
-    };
-
-    let (preview_note_rect, preview_bubble_rect, preview_opacity_track) =
-        if let Some(panel) = preview_panel {
-            let note_w = (panel.width() - 62.0).clamp(120.0, 196.0);
-            let note_h = (note_w * 0.90).clamp(112.0, 178.0);
-            let note = RectF::from_xywh(panel.left + 16.0, panel.top + 66.0, note_w, note_h);
-            let bubble = RectF::from_xywh(note.left + 6.0, note.bottom + 20.0, 48.0, 48.0);
-            let slider = RectF::from_xywh(panel.right - 34.0, note.top + 16.0, 18.0, note_h - 32.0);
-            (note, bubble, slider)
-        } else {
-            (ZERO_RECT, ZERO_RECT, ZERO_RECT)
-        };
-
-    // Pass 1: measure section content height for scroll clamping, then offset by `scroll_y`.
-    let mut out = StudioViewLayout {
+    let mut out = SettingsViewLayout {
         shell,
-        section,
-        compact_segment_bar,
-        compact_segments,
         viewport_rect,
-        split_preview,
-        preview_panel,
-        preview_note_rect,
-        preview_bubble_rect,
-        preview_opacity_track,
-        appearance_group: None,
-        appearance_cards: [
-            (AppearanceMode::Light, ZERO_RECT),
-            (AppearanceMode::Dark, ZERO_RECT),
-            (AppearanceMode::System, ZERO_RECT),
-        ],
-        appearance_header_rect: ZERO_RECT,
-        theme_group: None,
-        theme_swatches: [
-            (THEME_IDS[0].to_string(), ZERO_RECT),
-            (THEME_IDS[1].to_string(), ZERO_RECT),
-            (THEME_IDS[2].to_string(), ZERO_RECT),
-            (THEME_IDS[3].to_string(), ZERO_RECT),
-            (THEME_IDS[4].to_string(), ZERO_RECT),
-        ],
-        border_group: None,
-        border_segments: [
-            (NoteBorderStyle::SoftMac, ZERO_RECT),
-            (NoteBorderStyle::Classic, ZERO_RECT),
-        ],
-        font_size_group: None,
-        font_size_segments: [
-            (NoteFontSize::Small, ZERO_RECT),
-            (NoteFontSize::Medium, ZERO_RECT),
-            (NoteFontSize::Large, ZERO_RECT),
-        ],
-        opacity_group: None,
-        opacity_slider_track: ZERO_RECT,
-        opacity_apply_all_btn: ZERO_RECT,
-        size_group: None,
-        size_presets: [(0, ZERO_RECT), (1, ZERO_RECT), (2, ZERO_RECT)],
-        width_minus: ZERO_RECT,
-        width_plus: ZERO_RECT,
-        width_value: ZERO_RECT,
-        height_minus: ZERO_RECT,
-        height_plus: ZERO_RECT,
-        height_value: ZERO_RECT,
-        startup_group: None,
+        general_group: ZERO_RECT,
+        light_mode_row: ZERO_RECT,
+        light_mode_toggle: ZERO_RECT,
         startup_row: ZERO_RECT,
         startup_toggle: ZERO_RECT,
         topmost_row: ZERO_RECT,
         topmost_toggle: ZERO_RECT,
-        autohide_group: None,
+        autohide_group: ZERO_RECT,
         autohide_row: ZERO_RECT,
         autohide_toggle: ZERO_RECT,
         autohide_presets_bar: ZERO_RECT,
@@ -1134,16 +959,17 @@ pub fn compute_studio_view(
         autohide_plus: ZERO_RECT,
         autohide_value: ZERO_RECT,
         autohide_desc: ZERO_RECT,
-        data_group: None,
+        update_group: ZERO_RECT,
+        update_logo_rect: ZERO_RECT,
+        update_title_rect: ZERO_RECT,
+        update_version_rect: ZERO_RECT,
+        update_status_rect: ZERO_RECT,
+        update_btn: ZERO_RECT,
+        data_group: ZERO_RECT,
         data_path_rect: ZERO_RECT,
         open_folder_btn: ZERO_RECT,
-        shortcuts_group: None,
+        shortcuts_group: ZERO_RECT,
         shortcut_rows: [ZERO_RECT; 5],
-        about_group: None,
-        about_logo_rect: ZERO_RECT,
-        about_title_rect: ZERO_RECT,
-        about_version_rect: ZERO_RECT,
-        about_desc_rect: ZERO_RECT,
         reset_defaults_btn: ZERO_RECT,
         content_height: 0.0,
         scroll_y: 0.0,
@@ -1152,24 +978,16 @@ pub fn compute_studio_view(
         scrollbar_thumb: None,
     };
 
-    let content_height = layout_studio_section_rects(&mut out, section, left_x, left_w, viewport_rect.top, 0.0);
-    let scrollbar_right = viewport_rect.right;
+    let content_height = layout_settings_rects(&mut out, col_x, col_w, viewport_rect.top, 0.0);
     let (max_scroll, clamped_scroll, scrollbar_track, scrollbar_thumb) = compute_scrollbar(
-        scrollbar_right,
+        viewport_rect.right,
         viewport_rect.top,
         viewport_rect.bottom,
         content_height,
         scroll_y,
     );
     if clamped_scroll.abs() > 0.01 {
-        let _ = layout_studio_section_rects(
-            &mut out,
-            section,
-            left_x,
-            left_w,
-            viewport_rect.top,
-            clamped_scroll,
-        );
+        let _ = layout_settings_rects(&mut out, col_x, col_w, viewport_rect.top, clamped_scroll);
     }
 
     out.content_height = content_height;
@@ -1180,11 +998,10 @@ pub fn compute_studio_view(
     out
 }
 
-fn layout_studio_section_rects(
-    out: &mut StudioViewLayout,
-    section: StudioSection,
-    left_x: f32,
-    left_w: f32,
+fn layout_settings_rects(
+    out: &mut SettingsViewLayout,
+    col_x: f32,
+    col_w: f32,
     viewport_top: f32,
     scroll_y: f32,
 ) -> f32 {
@@ -1193,359 +1010,170 @@ fn layout_studio_section_rects(
     let inner_pad = 14.0;
     let group_gap = 12.0;
 
-    match section {
-        StudioSection::Appearance => {
-            // Optional stacked live preview card when narrow (< STUDIO_SPLIT_BREAKPOINT_DIP).
-            if !out.split_preview {
-                let preview_h = 152.0;
-                let note = RectF::from_xywh(left_x + 16.0, y + 38.0, 114.0, 96.0);
-                let bubble = RectF::from_xywh(note.right + 18.0, note.top + 24.0, 44.0, 44.0);
-                let slider = RectF::from_xywh(left_x + left_w - 38.0, y + 36.0, 18.0, 98.0);
-                out.preview_panel = Some(RectF::from_xywh(left_x, y, left_w, preview_h));
-                out.preview_note_rect = note;
-                out.preview_bubble_rect = bubble;
-                out.preview_opacity_track = slider;
-                y += preview_h + group_gap;
-            }
+    // 1. General toggles (Light mode, Launch on startup, Always on top)
+    let row_h = 52.0;
+    let gen_h = row_h * 3.0;
+    let gg = RectF::from_xywh(col_x, y, col_w, gen_h);
+    out.general_group = gg;
+    out.light_mode_row = RectF::from_xywh(gg.left, gg.top, gg.width(), row_h);
+    out.light_mode_toggle = RectF::from_xywh(
+        gg.right - inner_pad - TOGGLE_W,
+        out.light_mode_row.center_y() - TOGGLE_H * 0.5,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    out.startup_row = RectF::from_xywh(gg.left, gg.top + row_h, gg.width(), row_h);
+    out.startup_toggle = RectF::from_xywh(
+        gg.right - inner_pad - TOGGLE_W,
+        out.startup_row.center_y() - TOGGLE_H * 0.5,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    out.topmost_row = RectF::from_xywh(gg.left, gg.top + row_h * 2.0, gg.width(), row_h);
+    out.topmost_toggle = RectF::from_xywh(
+        gg.right - inner_pad - TOGGLE_W,
+        out.topmost_row.center_y() - TOGGLE_H * 0.5,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    y += gen_h + group_gap;
 
-            // 1. Appearance Mode (Light / Dark / System thumbnails)
-            let app_h = 112.0;
-            let app_group = RectF::from_xywh(left_x, y, left_w, app_h);
-            out.appearance_group = Some(app_group);
-            out.appearance_header_rect = RectF::new(
-                app_group.left + inner_pad,
-                app_group.top + 10.0,
-                app_group.right - inner_pad,
-                app_group.top + 28.0,
-            );
-            let card_gap = 10.0;
-            let card_w = ((left_w - inner_pad * 2.0 - card_gap * 2.0) / 3.0).max(58.0);
-            let card_top = app_group.top + 34.0;
-            let card_h = 64.0;
-            out.appearance_cards = [
-                (
-                    AppearanceMode::Light,
-                    RectF::from_xywh(app_group.left + inner_pad, card_top, card_w, card_h),
-                ),
-                (
-                    AppearanceMode::Dark,
-                    RectF::from_xywh(
-                        app_group.left + inner_pad + card_w + card_gap,
-                        card_top,
-                        card_w,
-                        card_h,
-                    ),
-                ),
-                (
-                    AppearanceMode::System,
-                    RectF::from_xywh(
-                        app_group.left + inner_pad + (card_w + card_gap) * 2.0,
-                        card_top,
-                        card_w,
-                        card_h,
-                    ),
-                ),
-            ];
-            y += app_h + group_gap;
-
-            // 2. Default Paper Theme swatches
-            let theme_h = 66.0;
-            let tg = RectF::from_xywh(left_x, y, left_w, theme_h);
-            out.theme_group = Some(tg);
-            let sw_gap = 8.0;
-            let total_sw = SWATCH_SIZE * 5.0 + sw_gap * 4.0;
-            let sw_start_x = (tg.right - inner_pad - total_sw).max(tg.left + inner_pad + 100.0);
-            let sw_top = tg.center_y() - SWATCH_SIZE * 0.5;
-            for (i, theme_id) in THEME_IDS.iter().enumerate() {
-                out.theme_swatches[i] = (
-                    (*theme_id).to_string(),
-                    RectF::from_xywh(
-                        sw_start_x + i as f32 * (SWATCH_SIZE + sw_gap),
-                        sw_top,
-                        SWATCH_SIZE,
-                        SWATCH_SIZE,
-                    ),
-                );
-            }
-            y += theme_h + group_gap;
-
-            // 3. Note Border Style (2-way Segmented Control)
-            let border_h = 56.0;
-            let bg = RectF::from_xywh(left_x, y, left_w, border_h);
-            out.border_group = Some(bg);
-            let seg_w = (left_w * 0.44).clamp(112.0, 168.0);
-            let seg_bar = RectF::from_xywh(
-                bg.right - inner_pad - seg_w,
-                bg.center_y() - 14.0,
+    // 2. Smart Auto-Hide
+    let ah_h = 204.0;
+    let ag = RectF::from_xywh(col_x, y, col_w, ah_h);
+    out.autohide_group = ag;
+    out.autohide_row = RectF::from_xywh(ag.left, ag.top, ag.width(), 56.0);
+    out.autohide_toggle = RectF::from_xywh(
+        ag.right - inner_pad - TOGGLE_W,
+        out.autohide_row.center_y() - TOGGLE_H * 0.5,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    let bar = RectF::from_xywh(
+        ag.left + inner_pad,
+        out.autohide_row.bottom + 8.0,
+        ag.width() - inner_pad * 2.0,
+        32.0,
+    );
+    out.autohide_presets_bar = bar;
+    let seg_w = (bar.width() - 6.0) / AUTO_HIDE_PRESETS.len() as f32;
+    for (i, mins) in AUTO_HIDE_PRESETS.iter().enumerate() {
+        out.autohide_presets[i] = (
+            *mins,
+            RectF::from_xywh(
+                bar.left + 3.0 + i as f32 * seg_w,
+                bar.top + 3.0,
                 seg_w,
-                28.0,
-            );
-            let half = (seg_bar.width() - 6.0) * 0.5;
-            out.border_segments = [
-                (
-                    NoteBorderStyle::SoftMac,
-                    RectF::from_xywh(seg_bar.left + 3.0, seg_bar.top + 3.0, half, seg_bar.height() - 6.0),
-                ),
-                (
-                    NoteBorderStyle::Classic,
-                    RectF::from_xywh(
-                        seg_bar.left + 3.0 + half,
-                        seg_bar.top + 3.0,
-                        half,
-                        seg_bar.height() - 6.0,
-                    ),
-                ),
-            ];
-            y += border_h + group_gap;
-
-            // 3b. Editor Font Size (Nhỏ / Vừa / Lớn)
-            let font_h = 54.0;
-            let fg = RectF::from_xywh(left_x, y, left_w, font_h);
-            out.font_size_group = Some(fg);
-            let fseg_w = (left_w * 0.48).clamp(150.0, 210.0);
-            let fseg_bar = RectF::from_xywh(
-                fg.right - inner_pad - fseg_w,
-                fg.center_y() - 14.0,
-                fseg_w,
-                28.0,
-            );
-            let third = (fseg_bar.width() - 6.0) / 3.0;
-            out.font_size_segments = [
-                (
-                    NoteFontSize::Small,
-                    RectF::from_xywh(fseg_bar.left + 3.0, fseg_bar.top + 3.0, third, fseg_bar.height() - 6.0),
-                ),
-                (
-                    NoteFontSize::Medium,
-                    RectF::from_xywh(
-                        fseg_bar.left + 3.0 + third,
-                        fseg_bar.top + 3.0,
-                        third,
-                        fseg_bar.height() - 6.0,
-                    ),
-                ),
-                (
-                    NoteFontSize::Large,
-                    RectF::from_xywh(
-                        fseg_bar.left + 3.0 + third * 2.0,
-                        fseg_bar.top + 3.0,
-                        third,
-                        fseg_bar.height() - 6.0,
-                    ),
-                ),
-            ];
-            y += font_h + group_gap;
-
-            // 4. Default Opacity (horizontal macOS slider — new notes only; each note adjusts individually)
-            let op_h = 98.0;
-            let og = RectF::from_xywh(left_x, y, left_w, op_h);
-            out.opacity_group = Some(og);
-            out.opacity_slider_track = RectF::from_xywh(
-                og.left + inner_pad,
-                og.top + 42.0,
-                (og.width() - inner_pad * 2.0).max(80.0),
-                22.0,
-            );
-            out.opacity_apply_all_btn = ZERO_RECT;
-            y += op_h + group_gap;
-
-            // 5. Default Note Size (3 Presets + Width / Height Steppers)
-            let sz_h = 166.0;
-            let sg = RectF::from_xywh(left_x, y, left_w, sz_h);
-            out.size_group = Some(sg);
-            let seg_bar_w = (left_w - inner_pad * 2.0).max(120.0);
-            let seg_top = sg.top + 36.0;
-            let seg_item_w = (seg_bar_w - 6.0) / NOTE_SIZE_PRESETS.len() as f32;
-            for (i, slot) in out
-                .size_presets
-                .iter_mut()
-                .enumerate()
-                .take(NOTE_SIZE_PRESETS.len())
-            {
-                *slot = (
-                    i,
-                    RectF::from_xywh(
-                        sg.left + inner_pad + 3.0 + i as f32 * seg_item_w,
-                        seg_top + 3.0,
-                        seg_item_w,
-                        24.0,
-                    ),
-                );
-            }
-            let row1_cy = sg.top + 96.0;
-            let row2_cy = sg.top + 140.0;
-            let right_end = sg.right - inner_pad;
-            let make_stepper = |cy: f32| {
-                let plus = RectF::from_xywh(
-                    right_end - STEPPER_BTN_SIZE,
-                    cy - STEPPER_BTN_SIZE * 0.5,
-                    STEPPER_BTN_SIZE,
-                    STEPPER_BTN_SIZE,
-                );
-                let val = RectF::from_xywh(plus.left - STEPPER_VAL_W, plus.top, STEPPER_VAL_W, STEPPER_BTN_SIZE);
-                let minus = RectF::from_xywh(val.left - STEPPER_BTN_SIZE, plus.top, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
-                (minus, val, plus)
-            };
-            let (wm, wv, wp) = make_stepper(row1_cy);
-            let (hm, hv, hp) = make_stepper(row2_cy);
-            out.width_minus = wm;
-            out.width_value = wv;
-            out.width_plus = wp;
-            out.height_minus = hm;
-            out.height_value = hv;
-            out.height_plus = hp;
-            y += sz_h;
-        }
-        StudioSection::Behavior => {
-            // 1. General toggles (Launch on startup + Always on top)
-            let gen_h = 104.0;
-            let gg = RectF::from_xywh(left_x, y, left_w, gen_h);
-            out.startup_group = Some(gg);
-            out.startup_row = RectF::from_xywh(gg.left, gg.top, gg.width(), 52.0);
-            out.startup_toggle = RectF::from_xywh(
-                gg.right - inner_pad - TOGGLE_W,
-                out.startup_row.center_y() - TOGGLE_H * 0.5,
-                TOGGLE_W,
-                TOGGLE_H,
-            );
-            out.topmost_row = RectF::from_xywh(gg.left, gg.top + 52.0, gg.width(), 52.0);
-            out.topmost_toggle = RectF::from_xywh(
-                gg.right - inner_pad - TOGGLE_W,
-                out.topmost_row.center_y() - TOGGLE_H * 0.5,
-                TOGGLE_W,
-                TOGGLE_H,
-            );
-            y += gen_h + group_gap;
-
-            // 2. Smart Auto-Hide
-            let ah_h = 204.0;
-            let ag = RectF::from_xywh(left_x, y, left_w, ah_h);
-            out.autohide_group = Some(ag);
-            out.autohide_row = RectF::from_xywh(ag.left, ag.top, ag.width(), 56.0);
-            out.autohide_toggle = RectF::from_xywh(
-                ag.right - inner_pad - TOGGLE_W,
-                out.autohide_row.center_y() - TOGGLE_H * 0.5,
-                TOGGLE_W,
-                TOGGLE_H,
-            );
-            let bar = RectF::from_xywh(
-                ag.left + inner_pad,
-                out.autohide_row.bottom + 8.0,
-                ag.width() - inner_pad * 2.0,
-                32.0,
-            );
-            out.autohide_presets_bar = bar;
-            let seg_w = (bar.width() - 6.0) / AUTO_HIDE_PRESETS.len() as f32;
-            for (i, mins) in AUTO_HIDE_PRESETS.iter().enumerate() {
-                out.autohide_presets[i] = (
-                    *mins,
-                    RectF::from_xywh(bar.left + 3.0 + i as f32 * seg_w, bar.top + 3.0, seg_w, bar.height() - 6.0),
-                );
-            }
-            let step_cy = bar.bottom + 28.0;
-            let plus = RectF::from_xywh(
-                ag.right - inner_pad - STEPPER_BTN_SIZE,
-                step_cy - STEPPER_BTN_SIZE * 0.5,
-                STEPPER_BTN_SIZE,
-                STEPPER_BTN_SIZE,
-            );
-            let val = RectF::from_xywh(plus.left - STEPPER_VAL_W, plus.top, STEPPER_VAL_W, STEPPER_BTN_SIZE);
-            let minus = RectF::from_xywh(val.left - STEPPER_BTN_SIZE, plus.top, STEPPER_BTN_SIZE, STEPPER_BTN_SIZE);
-            out.autohide_minus = minus;
-            out.autohide_value = val;
-            out.autohide_plus = plus;
-            out.autohide_desc = RectF::new(
-                ag.left + inner_pad,
-                step_cy + 22.0,
-                ag.right - inner_pad,
-                ag.bottom - 10.0,
-            );
-            y += ah_h;
-        }
-        StudioSection::DataAbout => {
-            // 1. Data folder
-            let data_h = 92.0;
-            let dg = RectF::from_xywh(left_x, y, left_w, data_h);
-            out.data_group = Some(dg);
-            let btn_w = 104.0;
-            out.open_folder_btn = RectF::from_xywh(
-                dg.right - inner_pad - btn_w,
-                dg.top + 46.0,
-                btn_w,
-                30.0,
-            );
-            out.data_path_rect = RectF::new(
-                dg.left + inner_pad,
-                dg.top + 44.0,
-                (out.open_folder_btn.left - 10.0).max(dg.left + inner_pad + 40.0),
-                dg.top + 78.0,
-            );
-            y += data_h + group_gap;
-
-            // 2. Keyboard shortcuts (5 rows)
-            let row_h = 34.0;
-            let sc_h = 34.0 + row_h * 5.0;
-            let scg = RectF::from_xywh(left_x, y, left_w, sc_h);
-            out.shortcuts_group = Some(scg);
-            for (i, slot) in out.shortcut_rows.iter_mut().enumerate() {
-                *slot = RectF::from_xywh(
-                    scg.left + inner_pad,
-                    scg.top + 30.0 + i as f32 * row_h,
-                    scg.width() - inner_pad * 2.0,
-                    row_h,
-                );
-            }
-            y += sc_h + group_gap;
-
-            // 3. About card with Logo B
-            let ab_h = 106.0;
-            let abg = RectF::from_xywh(left_x, y, left_w, ab_h);
-            out.about_group = Some(abg);
-            let logo_sz = 56.0;
-            out.about_logo_rect = RectF::from_xywh(
-                abg.left + inner_pad,
-                abg.center_y() - logo_sz * 0.5,
-                logo_sz,
-                logo_sz,
-            );
-            let tx = out.about_logo_rect.right + 14.0;
-            let tr = abg.right - inner_pad;
-            out.about_title_rect = RectF::new(tx, abg.top + 22.0, tr, abg.top + 46.0);
-            out.about_version_rect = RectF::new(tx, abg.top + 46.0, tr, abg.top + 66.0);
-            out.about_desc_rect = RectF::new(tx, abg.top + 66.0, tr, abg.bottom - 14.0);
-            y += ab_h + group_gap;
-
-            // 4. Reset defaults action button
-            let reset_w = 204.0_f32.min(left_w);
-            let reset_h = 34.0;
-            out.reset_defaults_btn = RectF::from_xywh(left_x, y, reset_w, reset_h);
-            y += reset_h;
-        }
+                bar.height() - 6.0,
+            ),
+        );
     }
+    let step_cy = bar.bottom + 28.0;
+    let plus = RectF::from_xywh(
+        ag.right - inner_pad - STEPPER_BTN_SIZE,
+        step_cy - STEPPER_BTN_SIZE * 0.5,
+        STEPPER_BTN_SIZE,
+        STEPPER_BTN_SIZE,
+    );
+    let val = RectF::from_xywh(
+        plus.left - STEPPER_VAL_W,
+        plus.top,
+        STEPPER_VAL_W,
+        STEPPER_BTN_SIZE,
+    );
+    let minus = RectF::from_xywh(
+        val.left - STEPPER_BTN_SIZE,
+        plus.top,
+        STEPPER_BTN_SIZE,
+        STEPPER_BTN_SIZE,
+    );
+    out.autohide_minus = minus;
+    out.autohide_value = val;
+    out.autohide_plus = plus;
+    out.autohide_desc = RectF::new(
+        ag.left + inner_pad,
+        step_cy + 22.0,
+        ag.right - inner_pad,
+        ag.bottom - 10.0,
+    );
+    y += ah_h + group_gap;
+
+    // 3. Version & Auto-Update (stacks button cleanly below text on narrow windows)
+    let stacked_update = col_w < 390.0;
+    let up_h = if stacked_update { 148.0 } else { 108.0 };
+    let ug = RectF::from_xywh(col_x, y, col_w, up_h);
+    out.update_group = ug;
+    let logo_sz = 48.0;
+    out.update_logo_rect = RectF::from_xywh(
+        ug.left + inner_pad,
+        ug.top + if stacked_update { 18.0 } else { (up_h - logo_sz) * 0.5 },
+        logo_sz,
+        logo_sz,
+    );
+    let btn_w = 124.0_f32.min(col_w - inner_pad * 2.0);
+    let btn_h = 32.0;
+    let tx = out.update_logo_rect.right + 14.0;
+    let (tr, update_btn) = if stacked_update {
+        (
+            ug.right - inner_pad,
+            RectF::from_xywh(ug.left + inner_pad, ug.bottom - 16.0 - btn_h, col_w - inner_pad * 2.0, btn_h),
+        )
+    } else {
+        let btn = RectF::from_xywh(
+            ug.right - inner_pad - btn_w,
+            ug.center_y() - btn_h * 0.5,
+            btn_w,
+            btn_h,
+        );
+        ((btn.left - 12.0).max(tx + 40.0), btn)
+    };
+    out.update_btn = update_btn;
+    out.update_title_rect = RectF::new(tx, ug.top + 16.0, tr, ug.top + 40.0);
+    out.update_version_rect = RectF::new(tx, ug.top + 40.0, tr, ug.top + 58.0);
+    out.update_status_rect = RectF::new(tx, ug.top + 60.0, tr, ug.top + 96.0);
+    y += up_h + group_gap;
+
+    // 4. Data folder
+    let data_h = 92.0;
+    let dg = RectF::from_xywh(col_x, y, col_w, data_h);
+    out.data_group = dg;
+    let open_w = 104.0;
+    out.open_folder_btn = RectF::from_xywh(
+        dg.right - inner_pad - open_w,
+        dg.top + 46.0,
+        open_w,
+        30.0,
+    );
+    out.data_path_rect = RectF::new(
+        dg.left + inner_pad,
+        dg.top + 44.0,
+        (out.open_folder_btn.left - 10.0).max(dg.left + inner_pad + 40.0),
+        dg.top + 78.0,
+    );
+    y += data_h + group_gap;
+
+    // 5. Keyboard shortcuts (5 rows)
+    let sc_row_h = 34.0;
+    let sc_h = 34.0 + sc_row_h * 5.0;
+    let scg = RectF::from_xywh(col_x, y, col_w, sc_h);
+    out.shortcuts_group = scg;
+    for (i, slot) in out.shortcut_rows.iter_mut().enumerate() {
+        *slot = RectF::from_xywh(
+            scg.left + inner_pad,
+            scg.top + 30.0 + i as f32 * sc_row_h,
+            scg.width() - inner_pad * 2.0,
+            sc_row_h,
+        );
+    }
+    y += sc_h + group_gap;
+
+    // 6. Reset defaults action button
+    let reset_w = 204.0_f32.min(col_w);
+    let reset_h = 34.0;
+    out.reset_defaults_btn = RectF::from_xywh(col_x, y, reset_w, reset_h);
+    y += reset_h;
 
     (y - start_y) + 28.0
-}
-
-/// Maps a client DIP `y` coordinate on a vertical opacity slider track to `MIN_OPACITY..=255`.
-/// Top of track = `255` (opaque), bottom = `MIN_OPACITY`.
-pub fn opacity_from_vertical_slider(y_dip: f32, track: RectF) -> u8 {
-    let h = track.height();
-    if h <= 0.0 || !y_dip.is_finite() {
-        return u8::MAX;
-    }
-    let ratio = ((track.bottom - y_dip) / h).clamp(0.0, 1.0);
-    rinotes_core::settings::opacity_from_ratio(ratio)
-}
-
-/// Maps a client DIP `x` coordinate on a horizontal opacity slider track to `MIN_OPACITY..=255`.
-/// Left of track = `MIN_OPACITY`, right = `255` (opaque).
-pub fn opacity_from_horizontal_slider(x_dip: f32, track: RectF) -> u8 {
-    let w = track.width();
-    if w <= 0.0 || !x_dip.is_finite() {
-        return u8::MAX;
-    }
-    let ratio = ((x_dip - track.left) / w).clamp(0.0, 1.0);
-    rinotes_core::settings::opacity_from_ratio(ratio)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1612,10 +1240,8 @@ fn hit_test_shell(shell: &WorkspaceShellLayout, x: f32, y: f32) -> ManagerHit {
                 return ManagerHit::SelectFilter(*filter);
             }
         }
-        for (sec, rect) in &sb.studio_rows {
-            if rect.contains(x, y) {
-                return ManagerHit::SelectStudioSection(*sec);
-            }
+        if sb.settings_row.contains(x, y) {
+            return ManagerHit::OpenSettings;
         }
     }
 
@@ -1684,17 +1310,10 @@ pub fn hit_test_notes(layout: &NotesViewLayout, x: f32, y: f32) -> ManagerHit {
     ManagerHit::None
 }
 
-pub fn hit_test_studio(layout: &StudioViewLayout, x: f32, y: f32) -> ManagerHit {
+pub fn hit_test_settings(layout: &SettingsViewLayout, x: f32, y: f32) -> ManagerHit {
     let shell_hit = hit_test_shell(&layout.shell, x, y);
     if shell_hit != ManagerHit::None {
         return shell_hit;
-    }
-    if let Some(segs) = &layout.compact_segments {
-        for (sec, rect) in segs {
-            if rect.contains(x, y) {
-                return ManagerHit::SelectStudioSection(*sec);
-            }
-        }
     }
     if layout.scrollbar_thumb.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::ScrollbarThumb;
@@ -1702,103 +1321,41 @@ pub fn hit_test_studio(layout: &StudioViewLayout, x: f32, y: f32) -> ManagerHit 
     if layout.scrollbar_track.is_some_and(|r| r.contains(x, y)) {
         return ManagerHit::ScrollbarTrack;
     }
-    if layout.section == StudioSection::Appearance
-        && layout.split_preview
-        && layout.preview_panel.is_some_and(|p| p.contains(x, y))
-    {
-        if layout.preview_opacity_track.contains(x, y) {
-            return ManagerHit::PreviewOpacitySlider;
-        }
-        if layout.preview_note_rect.contains(x, y) {
-            return ManagerHit::PreviewNoteCard;
-        }
-        return ManagerHit::None;
-    }
     if !layout.viewport_rect.contains(x, y) {
         return ManagerHit::None;
     }
 
-    match layout.section {
-        StudioSection::Appearance => {
-            if !layout.split_preview && layout.preview_panel.is_some() {
-                if layout.preview_opacity_track.contains(x, y) {
-                    return ManagerHit::PreviewOpacitySlider;
-                }
-                if layout.preview_note_rect.contains(x, y) {
-                    return ManagerHit::PreviewNoteCard;
-                }
-            }
-            for (mode, rect) in &layout.appearance_cards {
-                if rect.contains(x, y) {
-                    return ManagerHit::SettingAppearance(*mode);
-                }
-            }
-            for (theme_id, rect) in &layout.theme_swatches {
-                if rect.contains(x, y) {
-                    return ManagerHit::SettingTheme(theme_id.clone());
-                }
-            }
-            for (style, rect) in &layout.border_segments {
-                if rect.contains(x, y) {
-                    return ManagerHit::SettingBorderStyle(*style);
-                }
-            }
-            for (font_size, rect) in &layout.font_size_segments {
-                if rect.contains(x, y) {
-                    return ManagerHit::SettingFontSize(*font_size);
-                }
-            }
-            if layout.opacity_slider_track.contains(x, y) {
-                return ManagerHit::SettingOpacitySlider;
-            }
-            for (idx, rect) in &layout.size_presets {
-                if rect.contains(x, y) {
-                    return ManagerHit::SettingSizePreset(*idx);
-                }
-            }
-            if layout.width_minus.contains(x, y) {
-                return ManagerHit::SettingWidthMinus;
-            }
-            if layout.width_plus.contains(x, y) {
-                return ManagerHit::SettingWidthPlus;
-            }
-            if layout.height_minus.contains(x, y) {
-                return ManagerHit::SettingHeightMinus;
-            }
-            if layout.height_plus.contains(x, y) {
-                return ManagerHit::SettingHeightPlus;
-            }
+    if layout.light_mode_row.contains(x, y) || layout.light_mode_toggle.contains(x, y) {
+        return ManagerHit::SettingLightModeToggle;
+    }
+    if layout.startup_row.contains(x, y) || layout.startup_toggle.contains(x, y) {
+        return ManagerHit::SettingStartupToggle;
+    }
+    if layout.topmost_row.contains(x, y) || layout.topmost_toggle.contains(x, y) {
+        return ManagerHit::SettingTopmostToggle;
+    }
+    if layout.autohide_row.contains(x, y) || layout.autohide_toggle.contains(x, y) {
+        return ManagerHit::SettingAutoHideToggle;
+    }
+    for (mins, rect) in &layout.autohide_presets {
+        if rect.contains(x, y) {
+            return ManagerHit::SettingAutoHidePreset(*mins);
         }
-        StudioSection::Behavior => {
-            if layout.startup_row.contains(x, y) || layout.startup_toggle.contains(x, y) {
-                return ManagerHit::SettingStartupToggle;
-            }
-            if layout.topmost_row.contains(x, y) || layout.topmost_toggle.contains(x, y) {
-                return ManagerHit::SettingTopmostToggle;
-            }
-            if layout.autohide_row.contains(x, y) || layout.autohide_toggle.contains(x, y) {
-                return ManagerHit::SettingAutoHideToggle;
-            }
-            for (mins, rect) in &layout.autohide_presets {
-                if rect.contains(x, y) {
-                    return ManagerHit::SettingAutoHidePreset(*mins);
-                }
-            }
-            if layout.autohide_minus.contains(x, y) {
-                return ManagerHit::SettingAutoHideMinus;
-            }
-            if layout.autohide_plus.contains(x, y) {
-                return ManagerHit::SettingAutoHidePlus;
-            }
-        }
-        StudioSection::DataAbout => {
-            if layout.open_folder_btn.contains(x, y) {
-                return ManagerHit::OpenDataFolder;
-            }
-            if layout.reset_defaults_btn.contains(x, y) {
-                return ManagerHit::ResetDefaults;
-            }
-        }
+    }
+    if layout.autohide_minus.contains(x, y) {
+        return ManagerHit::SettingAutoHideMinus;
+    }
+    if layout.autohide_plus.contains(x, y) {
+        return ManagerHit::SettingAutoHidePlus;
+    }
+    if layout.update_btn.contains(x, y) {
+        return ManagerHit::UpdateAction;
+    }
+    if layout.open_folder_btn.contains(x, y) {
+        return ManagerHit::OpenDataFolder;
+    }
+    if layout.reset_defaults_btn.contains(x, y) {
+        return ManagerHit::ResetDefaults;
     }
     ManagerHit::None
 }
@@ -2036,7 +1593,7 @@ pub fn hit_test_context_menu(layout: &ContextMenuLayout, x: f32, y: f32) -> Mana
 
 #[cfg(test)]
 mod tests {
-    use rinotes_core::model::{NoteKind, NoteRect, NoteStyle};
+    use rinotes_core::model::{NoteRect, NoteStyle};
 
     use super::*;
 
@@ -2058,8 +1615,6 @@ mod tests {
             auto_bubbled: false,
             always_on_top: true,
             style: NoteStyle::default(),
-            kind: NoteKind::PlainText,
-            checklist: Vec::new(),
         }
     }
 
@@ -2098,94 +1653,61 @@ mod tests {
     }
 
     #[test]
-    fn studio_view_splits_preview_when_wide_and_hits_all_controls() {
-        let wide_app = compute_studio_view(920.0, 640.0, StudioSection::Appearance, 0.0, None, false, [3, 2, 1, 0]);
-        assert!(wide_app.split_preview);
-        assert!(wide_app.preview_panel.is_some());
-        let (mode, light_r) = wide_app.appearance_cards[0];
-        assert_eq!(mode, AppearanceMode::Light);
+    fn settings_view_scrolls_and_hits_all_controls_wide_and_narrow() {
+        let wide = compute_settings_view(920.0, 640.0, 0.0, None, false, [3, 2, 1, 0]);
+        assert!(wide.max_scroll > 0.0);
         assert_eq!(
-            hit_test_studio(&wide_app, light_r.center_x(), light_r.center_y()),
-            ManagerHit::SettingAppearance(AppearanceMode::Light)
+            hit_test_settings(&wide, wide.light_mode_toggle.center_x(), wide.light_mode_toggle.center_y()),
+            ManagerHit::SettingLightModeToggle
         );
         assert_eq!(
-            hit_test_studio(
-                &wide_app,
-                wide_app.font_size_segments[2].1.center_x(),
-                wide_app.font_size_segments[2].1.center_y()
-            ),
-            ManagerHit::SettingFontSize(NoteFontSize::Large)
-        );
-        assert_eq!(
-            hit_test_studio(
-                &wide_app,
-                wide_app.opacity_slider_track.center_x(),
-                wide_app.opacity_slider_track.center_y()
-            ),
-            ManagerHit::SettingOpacitySlider
-        );
-        assert_eq!(
-            hit_test_studio(
-                &wide_app,
-                wide_app.border_segments[1].1.center_x(),
-                wide_app.border_segments[1].1.center_y()
-            ),
-            ManagerHit::SettingBorderStyle(NoteBorderStyle::Classic)
-        );
-
-        let narrow_app = compute_studio_view(420.0, 560.0, StudioSection::Appearance, 0.0, None, false, [3, 2, 1, 0]);
-        assert!(!narrow_app.split_preview);
-        assert!(narrow_app.compact_segment_bar.is_some());
-        assert!(narrow_app.preview_panel.is_some());
-
-        let behavior = compute_studio_view(920.0, 640.0, StudioSection::Behavior, 0.0, None, false, [3, 2, 1, 0]);
-        assert_eq!(
-            hit_test_studio(&behavior, behavior.startup_toggle.center_x(), behavior.startup_toggle.center_y()),
+            hit_test_settings(&wide, wide.startup_toggle.center_x(), wide.startup_toggle.center_y()),
             ManagerHit::SettingStartupToggle
         );
         assert_eq!(
-            hit_test_studio(&behavior, behavior.autohide_presets[2].1.center_x(), behavior.autohide_presets[2].1.center_y()),
+            hit_test_settings(&wide, wide.topmost_toggle.center_x(), wide.topmost_toggle.center_y()),
+            ManagerHit::SettingTopmostToggle
+        );
+        assert_eq!(
+            hit_test_settings(&wide, wide.autohide_presets[2].1.center_x(), wide.autohide_presets[2].1.center_y()),
             ManagerHit::SettingAutoHidePreset(30)
         );
-
-        let data = compute_studio_view(920.0, 640.0, StudioSection::DataAbout, 0.0, None, false, [3, 2, 1, 0]);
         assert_eq!(
-            hit_test_studio(&data, data.open_folder_btn.center_x(), data.open_folder_btn.center_y()),
+            hit_test_settings(&wide, wide.update_btn.center_x(), wide.update_btn.center_y()),
+            ManagerHit::UpdateAction
+        );
+        // Sidebar single "Cài đặt" row maps to OpenSettings.
+        let sb = wide.shell.sidebar.as_ref().expect("sidebar visible");
+        assert_eq!(
+            hit_test_settings(&wide, sb.settings_row.center_x(), sb.settings_row.center_y()),
+            ManagerHit::OpenSettings
+        );
+
+        let scrolled = compute_settings_view(920.0, 640.0, wide.max_scroll, None, false, [3, 2, 1, 0]);
+        assert_eq!(
+            hit_test_settings(
+                &scrolled,
+                scrolled.open_folder_btn.center_x(),
+                scrolled.open_folder_btn.center_y()
+            ),
             ManagerHit::OpenDataFolder
         );
         assert_eq!(
-            hit_test_studio(&data, data.reset_defaults_btn.center_x(), data.reset_defaults_btn.center_y()),
+            hit_test_settings(
+                &scrolled,
+                scrolled.reset_defaults_btn.center_x(),
+                scrolled.reset_defaults_btn.center_y()
+            ),
             ManagerHit::ResetDefaults
         );
-        assert_eq!(
-            hit_test_studio(
-                &wide_app,
-                wide_app.preview_opacity_track.center_x(),
-                wide_app.preview_opacity_track.center_y()
-            ),
-            ManagerHit::PreviewOpacitySlider
-        );
-        assert_eq!(
-            hit_test_studio(
-                &wide_app,
-                wide_app.preview_note_rect.center_x(),
-                wide_app.preview_note_rect.center_y()
-            ),
-            ManagerHit::PreviewNoteCard
-        );
+
+        let narrow = compute_settings_view(420.0, 560.0, 0.0, None, false, [3, 2, 1, 0]);
+        assert!(narrow.shell.back_btn.is_some());
+        assert!(narrow.update_btn.top > narrow.update_status_rect.bottom);
     }
 
     #[test]
-    fn horizontal_opacity_and_grid_navigation_helpers_behave_accurately() {
-        let track = RectF::from_xywh(100.0, 20.0, 200.0, 22.0);
-        assert_eq!(
-            opacity_from_horizontal_slider(100.0, track),
-            rinotes_core::settings::MIN_OPACITY
-        );
-        assert_eq!(opacity_from_horizontal_slider(300.0, track), 255);
-        assert_eq!(opacity_from_horizontal_slider(50.0, track), rinotes_core::settings::MIN_OPACITY);
-        assert_eq!(opacity_from_horizontal_slider(350.0, track), 255);
-
+    fn grid_navigation_helpers_behave_accurately() {
         assert_eq!(next_grid_selection_index(None, 0, 2, GridKeyDir::Down), None);
         assert_eq!(next_grid_selection_index(None, 5, 2, GridKeyDir::Down), Some(0));
         assert_eq!(next_grid_selection_index(Some(0), 5, 2, GridKeyDir::Right), Some(1));

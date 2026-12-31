@@ -1,4 +1,4 @@
-use crate::model::{Note, NoteKind, NoteRect, NotesFile, SCHEMA_VERSION, Visibility};
+use crate::model::{Note, NoteRect, NotesFile, SCHEMA_VERSION, Visibility};
 use crate::settings::AppSettings;
 
 pub const DEFAULT_TITLE: &str = "Ghi chú chưa đặt tên";
@@ -63,8 +63,6 @@ impl NoteCollection {
             auto_bubbled: false,
             always_on_top: settings.default_always_on_top,
             style: settings.default_style.clone(),
-            kind: NoteKind::PlainText,
-            checklist: Vec::new(),
         });
         self.notes.last().expect("note was just pushed")
     }
@@ -324,70 +322,10 @@ impl NoteCollection {
     }
 }
 
-/// Prefix for an unchecked checklist item inside plain-text notes.
-pub const CHECKBOX_UNCHECKED: &str = "☐ ";
-/// Prefix for a checked checklist item inside plain-text notes.
-pub const CHECKBOX_CHECKED: &str = "☑ ";
-
-/// Toggles a single line between unchecked (`☐ `), checked (`☑ `), and plain text (adds `☐ `).
-/// Preserves leading indentation and works with Vietnamese UTF-8 text without corrupting IME.
-pub fn toggle_checklist_line(line: &str) -> String {
-    let trimmed_start = line.trim_start_matches([' ', '\t']);
-    let indent_len = line.len() - trimmed_start.len();
-    let indent = &line[..indent_len];
-
-    if let Some(rest) = trimmed_start.strip_prefix("☐ ") {
-        format!("{indent}{CHECKBOX_CHECKED}{rest}")
-    } else if let Some(rest) = trimmed_start.strip_prefix("☑ ") {
-        format!("{indent}{CHECKBOX_UNCHECKED}{rest}")
-    } else if let Some(rest) = trimmed_start.strip_prefix('☐') {
-        format!("{indent}{CHECKBOX_CHECKED}{}", rest.trim_start())
-    } else if let Some(rest) = trimmed_start.strip_prefix('☑') {
-        format!("{indent}{CHECKBOX_UNCHECKED}{}", rest.trim_start())
-    } else {
-        format!("{indent}{CHECKBOX_UNCHECKED}{trimmed_start}")
-    }
-}
-
-/// Returns the `(start_u16, end_u16)` UTF-16 range of the logical paragraph (delimited by `\n`)
-/// containing `caret_u16`, immune to RichEdit visual word-wrapping.
-pub fn logical_line_utf16_range(text_lf: &str, caret_u16: usize) -> (usize, usize) {
-    let utf16: Vec<u16> = text_lf.encode_utf16().collect();
-    let clamped = caret_u16.min(utf16.len());
-    let lf = b'\n' as u16;
-
-    let start = utf16[..clamped]
-        .iter()
-        .rposition(|&u| u == lf)
-        .map_or(0, |idx| idx + 1);
-    let end = utf16[clamped..]
-        .iter()
-        .position(|&u| u == lf)
-        .map_or(utf16.len(), |rel| clamped + rel);
-    (start, end)
-}
-
-/// Computes the replacement `(start_u16, end_u16, replacement_text, next_caret_u16)` needed to
-/// toggle checklist state on the logical paragraph containing `caret_u16`.
-pub fn toggle_checklist_in_text(text_lf: &str, caret_u16: usize) -> (usize, usize, String, usize) {
-    let (start_u, end_u) = logical_line_utf16_range(text_lf, caret_u16);
-    let utf16: Vec<u16> = text_lf.encode_utf16().collect();
-    let line_text = String::from_utf16_lossy(&utf16[start_u..end_u]);
-    let toggled = toggle_checklist_line(&line_text);
-
-    let old_len = end_u - start_u;
-    let new_len = toggled.encode_utf16().count();
-    let rel_caret = caret_u16.clamp(start_u, end_u) - start_u;
-    let delta = new_len as isize - old_len as isize;
-    let adjusted_rel = (rel_caret as isize + delta).clamp(0, new_len as isize) as usize;
-    let next_caret = start_u + adjusted_rel;
-    (start_u, end_u, toggled, next_caret)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{NoteKind, SCHEMA_VERSION, Visibility};
+    use crate::model::{SCHEMA_VERSION, Visibility};
 
     fn sample_rect(x: i32, y: i32, width: i32, height: i32) -> NoteRect {
         NoteRect {
@@ -560,9 +498,7 @@ mod tests {
         assert!(!created.auto_bubbled);
         assert!(!created.always_on_top);
         assert_eq!(created.style.theme, "mint_green");
-        assert_eq!(created.kind, NoteKind::PlainText);
         assert!(created.content.is_empty());
-        assert!(created.checklist.is_empty());
 
         assert!(store.update_content("id-1", "First draft".into(), 1050));
         assert_eq!(store.get("id-1").unwrap().updated_at, 1050);
@@ -753,48 +689,5 @@ mod tests {
             crate::settings::MIN_OPACITY
         );
         assert!(store.apply_opacity_to_all(5, 400).is_empty());
-    }
-
-    #[test]
-    fn toggle_checklist_line_handles_vietnamese_and_indentation() {
-        assert_eq!(toggle_checklist_line("Mua cà phê"), "☐ Mua cà phê");
-        assert_eq!(toggle_checklist_line("☐ Mua cà phê"), "☑ Mua cà phê");
-        assert_eq!(toggle_checklist_line("☑ Mua cà phê"), "☐ Mua cà phê");
-        assert_eq!(toggle_checklist_line("  Gọi mẹ"), "  ☐ Gọi mẹ");
-        assert_eq!(toggle_checklist_line("  ☐ Gọi mẹ"), "  ☑ Gọi mẹ");
-        assert_eq!(toggle_checklist_line("☐Việc gấp"), "☑ Việc gấp");
-    }
-
-    #[test]
-    fn logical_line_checklist_ignores_word_wrap_and_handles_emoji_utf16() {
-        let text = "Dòng 1\nĐây là câu tiếng Việt rất dài 😀 cần đánh dấu đầu dòng\nDòng 3";
-        let caret_in_middle = text.find("đánh").unwrap();
-        let caret_u16 = text[..caret_in_middle].encode_utf16().count();
-
-        let (start, end, replacement, next_caret) = toggle_checklist_in_text(text, caret_u16);
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        assert_eq!(
-            String::from_utf16_lossy(&utf16[start..end]),
-            "Đây là câu tiếng Việt rất dài 😀 cần đánh dấu đầu dòng"
-        );
-        assert_eq!(
-            replacement,
-            "☐ Đây là câu tiếng Việt rất dài 😀 cần đánh dấu đầu dòng"
-        );
-        assert_eq!(next_caret, caret_u16 + 2);
-
-        // Second toggle turns ☐ into ☑ keeping caret unchanged.
-        let mut updated_utf16 = Vec::new();
-        updated_utf16.extend_from_slice(&utf16[..start]);
-        updated_utf16.extend(replacement.encode_utf16());
-        updated_utf16.extend_from_slice(&utf16[end..]);
-        let updated_text = String::from_utf16_lossy(&updated_utf16);
-        let (_, _, repl2, next_caret2) = toggle_checklist_in_text(&updated_text, next_caret);
-        assert!(repl2.starts_with("☑ "));
-        assert_eq!(next_caret2, next_caret);
-
-        // Empty line inside text
-        assert_eq!(logical_line_utf16_range("a\n\nb", 2), (2, 2));
-        assert_eq!(logical_line_utf16_range("", 5), (0, 0));
     }
 }

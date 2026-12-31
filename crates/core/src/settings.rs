@@ -21,9 +21,9 @@ pub const NOTE_SIZE_PRESETS: [(&str, i32, i32); 3] =
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppearanceMode {
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
 
@@ -218,7 +218,7 @@ mod tests {
         assert!(validated.default_always_on_top);
         assert_eq!(validated.default_style.theme, "pastel_yellow");
         assert_eq!(validated.default_style.opacity, 255);
-        assert_eq!(validated.appearance, AppearanceMode::System);
+        assert_eq!(validated.appearance, AppearanceMode::Dark);
         assert_eq!(validated.note_border_style, NoteBorderStyle::SoftMac);
     }
 
@@ -250,7 +250,7 @@ mod tests {
         assert!(legacy.launch_on_startup);
         assert!(!legacy.auto_hide_enabled);
         assert_eq!(legacy.auto_hide_minutes, DEFAULT_AUTO_HIDE_MINUTES);
-        assert_eq!(legacy.appearance, AppearanceMode::System);
+        assert_eq!(legacy.appearance, AppearanceMode::Dark);
         assert_eq!(legacy.note_border_style, NoteBorderStyle::SoftMac);
 
         let too_low: AppSettings = serde_json::from_str(r#"{ "auto_hide_minutes": 0 }"#)

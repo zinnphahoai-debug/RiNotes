@@ -7,6 +7,7 @@ pub mod raii;
 pub mod startup;
 pub mod storage;
 pub mod tray;
+pub mod updater;
 
 const FACILITY_WIN32_MASK: u32 = 0xFFFF_0000;
 const FACILITY_WIN32_PREFIX: u32 = 0x8007_0000;

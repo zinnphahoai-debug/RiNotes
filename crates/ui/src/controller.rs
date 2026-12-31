@@ -1,8 +1,10 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rinotes_core::autohide::{
@@ -14,8 +16,9 @@ use rinotes_core::geometry::{
     ROLLED_UP_HEIGHT_DIP, cascade_offset_or_wrap, clamp_rect_to_monitors,
 };
 use rinotes_core::model::{Note, NoteId, NoteRect, NotesFile, Visibility};
-use rinotes_core::settings::{AppSettings, opacity_to_percent};
+use rinotes_core::settings::AppSettings;
 use rinotes_core::store::NoteCollection;
+use rinotes_core::update::{UpdateInfo, UpdateUiStatus};
 use rinotes_platform::appearance::is_system_dark_mode;
 use rinotes_platform::instance::{graceful_quit_message_id, taskbar_created_message_id};
 use rinotes_platform::monitors::{
@@ -24,6 +27,9 @@ use rinotes_platform::monitors::{
 use rinotes_platform::startup::{is_running_from_installed_dir, set_launch_on_startup};
 use rinotes_platform::storage::{DataStore, LoadOutcome};
 use rinotes_platform::tray::{TrayIcon, TrayMenuCommand};
+use rinotes_platform::updater::{
+    check_latest_release, download_and_prepare_update, launch_prepared_update,
+};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
@@ -45,13 +51,19 @@ use crate::theme::{next_theme, scale_dip};
 const TRAY_OWNER_CLASS: PCWSTR = w!("RiNotesTrayOwner");
 const WM_APP_TRAY: u32 = WM_APP + 1;
 const WM_APP_SHOW_WARNINGS: u32 = WM_APP + 2;
+const WM_APP_UPDATE_WORKER: u32 = WM_APP + 3;
 const SAVE_TIMER_ID: usize = 1;
 const AUTO_HIDE_TIMER_ID: usize = 2;
 const AUTO_REVEAL_TIMER_ID: usize = 3;
+const UPDATE_STARTUP_TIMER_ID: usize = 4;
+const UPDATE_PERIODIC_TIMER_ID: usize = 5;
 const SAVE_TIMER_DELAY_MS: u32 = DEFAULT_SAVE_DELAY_MS as u32;
 const AUTO_HIDE_TIMER_INTERVAL_MS: u32 = 1000;
 const AUTO_REVEAL_TIMER_INTERVAL_MS: u32 = 300;
+const UPDATE_STARTUP_DELAY_MS: u32 = 3_000;
+const UPDATE_PERIODIC_INTERVAL_MS: u32 = 6 * 60 * 60 * 1000;
 const OPACITY_POPUP_REOPEN_DEBOUNCE: Duration = Duration::from_millis(250);
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 static OWNER_CLASS_INIT: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -72,11 +84,30 @@ enum AppEvent {
     TaskbarCreated,
     ShowWarnings,
     FlushSilent,
+    UpdateStartupTimer,
+    UpdatePeriodicTimer,
+    UpdateWorkerReady,
+}
+
+enum UpdateWorkerMsg {
+    CheckDone {
+        manual: bool,
+        result: Result<Option<UpdateInfo>, String>,
+    },
+    DownloadDone {
+        result: Result<PathBuf, String>,
+    },
 }
 
 struct ControllerState {
     store: DataStore,
     settings: AppSettings,
+    installed_mode: bool,
+    update_status: UpdateUiStatus,
+    available_update: Option<UpdateInfo>,
+    update_tx: mpsc::Sender<UpdateWorkerMsg>,
+    update_rx: mpsc::Receiver<UpdateWorkerMsg>,
+    alive: Arc<AtomicBool>,
     collection: NoteCollection,
     debouncer: SaveDebouncer,
     auto_hide: AutoHideTracker,
@@ -180,10 +211,18 @@ impl AppController {
         }
 
         let monitors = enumerate_monitor_work_areas();
+        let (update_tx, update_rx) = mpsc::channel();
+        let alive = Arc::new(AtomicBool::new(true));
         let dispatcher = Rc::new(Dispatcher {
             state: RefCell::new(ControllerState {
                 store,
                 settings: settings.clone(),
+                installed_mode,
+                update_status: UpdateUiStatus::Idle,
+                available_update: None,
+                update_tx,
+                update_rx,
+                alive,
                 collection,
                 debouncer: SaveDebouncer::new(DEFAULT_SAVE_DELAY_MS),
                 auto_hide: AutoHideTracker::default(),
@@ -255,6 +294,17 @@ impl AppController {
         sync_background_timers(&controller.dispatcher);
         refresh_manager_list(&controller.dispatcher);
 
+        // SAFETY: Arms one-shot startup update check and periodic 6-hour background check.
+        unsafe {
+            let _ = SetTimer(Some(owner_hwnd), UPDATE_STARTUP_TIMER_ID, UPDATE_STARTUP_DELAY_MS, None);
+            let _ = SetTimer(
+                Some(owner_hwnd),
+                UPDATE_PERIODIC_TIMER_ID,
+                UPDATE_PERIODIC_INTERVAL_MS,
+                None,
+            );
+        }
+
         let has_warnings = !controller
             .dispatcher
             .state
@@ -312,6 +362,7 @@ impl Drop for AppController {
 
         let (owner_hwnd, tray, manager, opacity_popup, desktop_toast, note_windows) = {
             let mut state = self.dispatcher.state.borrow_mut();
+            state.alive.store(false, Ordering::Release);
             state.save_timer_armed = false;
             state.autohide_timer_armed = false;
             state.reveal_timer_armed = false;
@@ -332,6 +383,8 @@ impl Drop for AppController {
                     let _ = KillTimer(Some(owner_hwnd), SAVE_TIMER_ID);
                     let _ = KillTimer(Some(owner_hwnd), AUTO_HIDE_TIMER_ID);
                     let _ = KillTimer(Some(owner_hwnd), AUTO_REVEAL_TIMER_ID);
+                    let _ = KillTimer(Some(owner_hwnd), UPDATE_STARTUP_TIMER_ID);
+                    let _ = KillTimer(Some(owner_hwnd), UPDATE_PERIODIC_TIMER_ID);
                 }
             }
         }
@@ -459,7 +512,13 @@ fn handle_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
         AppEvent::OpacityPopup(popup_event) => handle_opacity_popup_event(dispatcher, popup_event),
         AppEvent::DesktopToast(toast_event) => {
             if matches!(toast_event, DesktopToastEvent::Clicked) {
+                let open_settings = dispatcher.state.borrow().available_update.is_some();
                 show_manager_and_refresh(dispatcher);
+                if open_settings
+                    && let Some(manager) = &dispatcher.state.borrow().manager
+                {
+                    manager.open_settings();
+                }
             }
         }
         AppEvent::TrayLeftClick => handle_tray_left_click(dispatcher),
@@ -478,6 +537,18 @@ fn handle_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
         }
         AppEvent::ShowWarnings => show_deferred_warnings(dispatcher),
         AppEvent::FlushSilent => flush_pending_saves_silent_with_retry(dispatcher),
+        AppEvent::UpdateStartupTimer => {
+            let owner_hwnd = dispatcher.state.borrow().owner_hwnd;
+            // SAFETY: Stops the one-shot startup update check timer.
+            unsafe {
+                if !owner_hwnd.0.is_null() && IsWindow(Some(owner_hwnd)).as_bool() {
+                    let _ = KillTimer(Some(owner_hwnd), UPDATE_STARTUP_TIMER_ID);
+                }
+            }
+            start_update_check(dispatcher, false);
+        }
+        AppEvent::UpdatePeriodicTimer => start_update_check(dispatcher, false),
+        AppEvent::UpdateWorkerReady => handle_update_worker_ready(dispatcher),
     }
 }
 
@@ -862,30 +933,6 @@ fn handle_note_event(dispatcher: &Rc<Dispatcher>, event: NoteUiEvent) {
         NoteUiEvent::CycleTheme { id } => {
             cycle_note_theme(dispatcher, id);
         }
-        NoteUiEvent::ToggleAlwaysOnTop { id } => {
-            flush_pending_saves_inner(dispatcher, false);
-            let next_val = {
-                let mut state = dispatcher.state.borrow_mut();
-                let Some(cur) = state.collection.get(&id).map(|n| n.always_on_top) else {
-                    return;
-                };
-                let next = !cur;
-                if state.collection.set_always_on_top(&id, next) {
-                    if let Some(win) = state.note_windows.get(&id) {
-                        win.set_always_on_top(next);
-                    }
-                    Some(next)
-                } else {
-                    None
-                }
-            };
-            if next_val.is_some() {
-                save_notes_now(dispatcher);
-                if is_manager_visible(dispatcher) {
-                    refresh_manager_list(dispatcher);
-                }
-            }
-        }
         NoteUiEvent::OpenOpacityPopup { id, anchor_pt } => {
             open_opacity_popup_for_note(dispatcher, id, anchor_pt);
         }
@@ -1114,39 +1161,12 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                 notify_toast(dispatcher, ToastKind::Success, "Đã xóa ghi chú vĩnh viễn.");
             }
         }
-        ManagerUiEvent::ApplyOpacityToAllNotes(opacity) => {
-            flush_pending_saves_inner(dispatcher, false);
-            let changed_ids = {
-                let mut state = dispatcher.state.borrow_mut();
-                let ids = state.collection.apply_opacity_to_all(opacity, now_unix_secs());
-                for id in &ids {
-                    if let Some(win) = state.note_windows.get(id) {
-                        win.set_opacity(opacity);
-                    }
-                }
-                ids
-            };
-            if !changed_ids.is_empty() {
-                save_notes_now(dispatcher);
-                refresh_manager_list(dispatcher);
-                notify_toast(
-                    dispatcher,
-                    ToastKind::Success,
-                    format!(
-                        "Đã áp dụng độ trong suốt {}% cho {} ghi chú.",
-                        opacity_to_percent(opacity),
-                        changed_ids.len()
-                    ),
-                );
+        ManagerUiEvent::UpdateAction => {
+            let maybe_info = dispatcher.state.borrow().available_update.clone();
+            if let Some(info) = maybe_info {
+                start_update_download(dispatcher, info);
             } else {
-                notify_toast(
-                    dispatcher,
-                    ToastKind::Info,
-                    format!(
-                        "Tất cả ghi chú đã ở mức độ trong suốt {}%.",
-                        opacity_to_percent(opacity)
-                    ),
-                );
+                start_update_check(dispatcher, true);
             }
         }
         ManagerUiEvent::OpenDataFolder => {
@@ -2058,7 +2078,193 @@ fn show_deferred_warnings(dispatcher: &Rc<Dispatcher>) {
     }
 }
 
+fn sync_update_status(dispatcher: &Rc<Dispatcher>, status: UpdateUiStatus) {
+    let state = dispatcher.state.borrow();
+    if let Some(manager) = &state.manager {
+        manager.set_update_status(status);
+    }
+}
+
+fn start_update_check(dispatcher: &Rc<Dispatcher>, manual: bool) {
+    let (owner_raw, tx, alive, installed_mode) = {
+        let mut state = dispatcher.state.borrow_mut();
+        if matches!(
+            state.update_status,
+            UpdateUiStatus::Checking | UpdateUiStatus::Downloading { .. }
+        ) {
+            return;
+        }
+        if !manual && state.available_update.is_some() {
+            return;
+        }
+        state.update_status = UpdateUiStatus::Checking;
+        (
+            state.owner_hwnd.0 as usize,
+            state.update_tx.clone(),
+            Arc::clone(&state.alive),
+            state.installed_mode,
+        )
+    };
+    sync_update_status(dispatcher, UpdateUiStatus::Checking);
+
+    std::thread::spawn(move || {
+        let result = check_latest_release(APP_VERSION, installed_mode);
+        let _ = tx.send(UpdateWorkerMsg::CheckDone { manual, result });
+        if alive.load(Ordering::Acquire) && owner_raw != 0 {
+            let hwnd = HWND(owner_raw as *mut c_void);
+            // SAFETY: `hwnd` is alive per `alive` flag; posts a custom app message to the UI thread.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APP_UPDATE_WORKER, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
+
+fn start_update_download(dispatcher: &Rc<Dispatcher>, info: UpdateInfo) {
+    flush_pending_saves_inner(dispatcher, false);
+    let version = info.version.clone();
+    let (owner_raw, tx, alive, installed_mode) = {
+        let mut state = dispatcher.state.borrow_mut();
+        if matches!(
+            state.update_status,
+            UpdateUiStatus::Checking | UpdateUiStatus::Downloading { .. }
+        ) {
+            return;
+        }
+        state.update_status = UpdateUiStatus::Downloading {
+            version: version.clone(),
+        };
+        (
+            state.owner_hwnd.0 as usize,
+            state.update_tx.clone(),
+            Arc::clone(&state.alive),
+            state.installed_mode,
+        )
+    };
+    sync_update_status(dispatcher, UpdateUiStatus::Downloading { version });
+
+    std::thread::spawn(move || {
+        let result = download_and_prepare_update(&info, APP_VERSION, installed_mode);
+        let _ = tx.send(UpdateWorkerMsg::DownloadDone { result });
+        if alive.load(Ordering::Acquire) && owner_raw != 0 {
+            let hwnd = HWND(owner_raw as *mut c_void);
+            // SAFETY: `hwnd` is alive per `alive` flag; posts completion back to the UI thread.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APP_UPDATE_WORKER, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
+
+fn handle_update_worker_ready(dispatcher: &Rc<Dispatcher>) {
+    let msgs: Vec<UpdateWorkerMsg> = {
+        let state = dispatcher.state.borrow();
+        let mut collected = Vec::new();
+        while let Ok(msg) = state.update_rx.try_recv() {
+            collected.push(msg);
+        }
+        collected
+    };
+
+    for msg in msgs {
+        match msg {
+            UpdateWorkerMsg::CheckDone { manual, result } => match result {
+                Ok(Some(info)) => {
+                    let version = info.version.clone();
+                    {
+                        let mut state = dispatcher.state.borrow_mut();
+                        state.available_update = Some(info);
+                        state.update_status = UpdateUiStatus::Available {
+                            version: version.clone(),
+                        };
+                    }
+                    sync_update_status(
+                        dispatcher,
+                        UpdateUiStatus::Available {
+                            version: version.clone(),
+                        },
+                    );
+                    notify_toast_impl(
+                        dispatcher,
+                        ToastKind::Info,
+                        format!("Đã có RiNotes v{version} — Nhấn để mở Cài đặt và cập nhật."),
+                        true,
+                    );
+                }
+                Ok(None) => {
+                    {
+                        let mut state = dispatcher.state.borrow_mut();
+                        state.available_update = None;
+                        state.update_status = UpdateUiStatus::UpToDate;
+                    }
+                    sync_update_status(dispatcher, UpdateUiStatus::UpToDate);
+                    if manual {
+                        notify_toast(
+                            dispatcher,
+                            ToastKind::Success,
+                            format!("Bạn đang dùng phiên bản mới nhất (v{APP_VERSION})."),
+                        );
+                    }
+                }
+                Err(err) => {
+                    let next_status = if manual {
+                        UpdateUiStatus::Error(err.clone())
+                    } else {
+                        UpdateUiStatus::Idle
+                    };
+                    dispatcher.state.borrow_mut().update_status = next_status.clone();
+                    sync_update_status(dispatcher, next_status);
+                    if manual {
+                        notify_toast(
+                            dispatcher,
+                            ToastKind::Error,
+                            format!("Không thể kiểm tra cập nhật: {err}"),
+                        );
+                    }
+                }
+            },
+            UpdateWorkerMsg::DownloadDone { result } => match result {
+                Ok(staged_path) => {
+                    flush_pending_saves_inner(dispatcher, false);
+                    let installed_mode = dispatcher.state.borrow().installed_mode;
+                    match launch_prepared_update(&staged_path, installed_mode) {
+                        Ok(()) => {
+                            perform_graceful_quit(dispatcher);
+                            return;
+                        }
+                        Err(err) => {
+                            let status = UpdateUiStatus::Error(err.clone());
+                            dispatcher.state.borrow_mut().update_status = status.clone();
+                            sync_update_status(dispatcher, status);
+                            notify_toast(dispatcher, ToastKind::Error, err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    let status = UpdateUiStatus::Error(err.clone());
+                    dispatcher.state.borrow_mut().update_status = status.clone();
+                    sync_update_status(dispatcher, status);
+                    notify_toast(
+                        dispatcher,
+                        ToastKind::Error,
+                        format!("Tải bản cập nhật thất bại: {err}"),
+                    );
+                }
+            },
+        }
+    }
+}
+
 fn notify_toast(dispatcher: &Rc<Dispatcher>, kind: ToastKind, message: impl Into<String>) {
+    notify_toast_impl(dispatcher, kind, message, false);
+}
+
+fn notify_toast_impl(
+    dispatcher: &Rc<Dispatcher>,
+    kind: ToastKind,
+    message: impl Into<String>,
+    force_desktop_when_hidden: bool,
+) {
     let message = message.into();
     let (mgr_visible, need_desktop_toast, need_create_toast, is_dark, primary) = {
         let state = dispatcher.state.borrow();
@@ -2069,7 +2275,8 @@ fn notify_toast(dispatcher: &Rc<Dispatcher>, kind: ToastKind, message: impl Into
         if let Some(manager) = &state.manager {
             manager.show_toast(kind, message.clone());
         }
-        let want_desktop = !mgr_visible && matches!(kind, ToastKind::Warning | ToastKind::Error);
+        let want_desktop = !mgr_visible
+            && (force_desktop_when_hidden || matches!(kind, ToastKind::Warning | ToastKind::Error));
         let is_dark = state
             .manager
             .as_ref()
@@ -2258,6 +2465,8 @@ unsafe extern "system" fn owner_wnd_proc(
                 SAVE_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::SaveTimer),
                 AUTO_HIDE_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::AutoHideTimer),
                 AUTO_REVEAL_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::AutoRevealTimer),
+                UPDATE_STARTUP_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::UpdateStartupTimer),
+                UPDATE_PERIODIC_TIMER_ID => dispatch_from_owner(hwnd, AppEvent::UpdatePeriodicTimer),
                 _ => {}
             }
             LRESULT(0)
@@ -2282,6 +2491,10 @@ unsafe extern "system" fn owner_wnd_proc(
         }
         WM_APP_SHOW_WARNINGS => {
             dispatch_from_owner(hwnd, AppEvent::ShowWarnings);
+            LRESULT(0)
+        }
+        WM_APP_UPDATE_WORKER => {
+            dispatch_from_owner(hwnd, AppEvent::UpdateWorkerReady);
             LRESULT(0)
         }
         other => {

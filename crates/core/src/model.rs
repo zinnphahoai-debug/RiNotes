@@ -63,23 +63,6 @@ impl Default for NoteStyle {
     }
 }
 
-/// Content mode of a sticky note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NoteKind {
-    #[default]
-    PlainText,
-    Checklist,
-}
-
-/// Single task entry within a checklist-mode note.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChecklistItem {
-    pub text: String,
-    #[serde(default)]
-    pub done: bool,
-}
-
 /// Display visibility state of a sticky note window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Visibility {
@@ -111,10 +94,6 @@ pub struct Note {
     pub always_on_top: bool,
     #[serde(default)]
     pub style: NoteStyle,
-    #[serde(default)]
-    pub kind: NoteKind,
-    #[serde(default)]
-    pub checklist: Vec<ChecklistItem>,
 }
 
 /// Root JSON envelope persisted to `notes.json`.
@@ -169,12 +148,32 @@ mod tests {
         assert_eq!(note.style.pin_style, "push_pin");
         assert_eq!(note.style.theme, "pastel_yellow");
         assert_eq!(note.style.opacity, 255);
-        assert_eq!(note.kind, NoteKind::PlainText);
-        assert!(note.checklist.is_empty());
 
         let serialized = serde_json::to_string(&parsed).expect("serialize NotesFile");
         let reparsed: NotesFile = serde_json::from_str(&serialized).expect("reparse NotesFile");
         assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn legacy_checklist_fields_are_ignored_on_load() {
+        let json = r#"{
+            "schema_version": 1,
+            "notes": [
+                {
+                    "id": "note-old",
+                    "content": "ghi chú cũ",
+                    "created_at": 10,
+                    "updated_at": 20,
+                    "rect": { "x": 10, "y": 20, "width": 300, "height": 320 },
+                    "kind": "checklist",
+                    "checklist": [{ "text": "old item", "done": true }]
+                }
+            ]
+        }"#;
+
+        let parsed: NotesFile = serde_json::from_str(json).expect("parse legacy NotesFile");
+        assert_eq!(parsed.notes.len(), 1);
+        assert_eq!(parsed.notes[0].content, "ghi chú cũ");
     }
 
     #[test]
@@ -183,8 +182,8 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             notes: vec![
                 Note {
-                    id: "note-chk".to_string(),
-                    content: String::new(),
+                    id: "note-1".to_string(),
+                    content: "first note".to_string(),
                     created_at: 10,
                     updated_at: 20,
                     rect: NoteRect {
@@ -204,17 +203,6 @@ mod tests {
                         theme: "mint_green".to_string(),
                         opacity: 200,
                     },
-                    kind: NoteKind::Checklist,
-                    checklist: vec![
-                        ChecklistItem {
-                            text: "First".to_string(),
-                            done: true,
-                        },
-                        ChecklistItem {
-                            text: "Second".to_string(),
-                            done: false,
-                        },
-                    ],
                 },
                 Note {
                     id: "note-hidden".to_string(),
@@ -233,8 +221,6 @@ mod tests {
                     auto_bubbled: true,
                     always_on_top: true,
                     style: NoteStyle::default(),
-                    kind: NoteKind::PlainText,
-                    checklist: Vec::new(),
                 },
             ],
         };

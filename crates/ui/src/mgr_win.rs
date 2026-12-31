@@ -8,9 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rinotes_core::model::{Note, NoteId, Visibility};
 use rinotes_core::settings::{
-    AppSettings, MAX_AUTO_HIDE_MINUTES, MIN_AUTO_HIDE_MINUTES, NOTE_SIZE_PRESETS, step_opacity,
+    AppSettings, AppearanceMode, MAX_AUTO_HIDE_MINUTES, MIN_AUTO_HIDE_MINUTES,
 };
 use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
+use rinotes_core::update::UpdateUiStatus;
 use rinotes_platform::appearance::is_system_dark_mode;
 use rinotes_platform::monitors::enumerate_monitor_work_areas;
 use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHIcon};
@@ -48,19 +49,18 @@ use windows::core::{PCWSTR, w};
 
 use crate::mgr_layout::{
     DEFAULT_MANAGER_HEIGHT_DIP, DEFAULT_MANAGER_WIDTH_DIP, GridKeyDir, MIN_MANAGER_HEIGHT_DIP,
-    MIN_MANAGER_WIDTH_DIP, ManagerHit, ManagerTab, NotesViewLayout, RectF, StudioSection,
-    StudioViewLayout, VisibilityFilter, compute_confirm_modal_layout, compute_context_menu_layout,
-    compute_filter_counts, compute_notes_view, compute_scroll_into_view, compute_studio_view,
+    MIN_MANAGER_WIDTH_DIP, ManagerHit, ManagerTab, NotesViewLayout, RectF, SettingsViewLayout,
+    VisibilityFilter, compute_confirm_modal_layout, compute_context_menu_layout,
+    compute_filter_counts, compute_notes_view, compute_scroll_into_view, compute_settings_view,
     compute_toast_layout, estimate_modal_body_lines, hit_test_confirm_modal, hit_test_context_menu,
-    hit_test_notes, hit_test_studio, hit_test_toast, next_grid_selection_index,
-    opacity_from_horizontal_slider, opacity_from_vertical_slider,
+    hit_test_notes, hit_test_settings, hit_test_toast, next_grid_selection_index,
 };
 use crate::mgr_paint::{
     ConfirmModalRenderState, ContextMenuIcon, ContextMenuItemRender, ContextMenuRenderState,
-    D2dManagerRenderer, NotesRenderState, OverlayRenderState, StudioRenderState, ToastRenderState,
+    D2dManagerRenderer, NotesRenderState, OverlayRenderState, SettingsRenderState, ToastRenderState,
 };
 pub use crate::mgr_paint::ToastKind;
-use crate::theme::{create_ui_font, next_theme, rgb_colorref, scale_dip};
+use crate::theme::{create_ui_font, rgb_colorref, scale_dip};
 use crate::to_wide_null;
 
 const MANAGER_WINDOW_CLASS: PCWSTR = w!("RiNotesManagerWindow");
@@ -70,14 +70,13 @@ const EDIT_HEIGHT_DIP: f32 = 20.0;
 const MANAGER_WINDOW_STYLE: WINDOW_STYLE =
     WINDOW_STYLE(WS_OVERLAPPEDWINDOW.0 | WS_CLIPCHILDREN.0);
 
-const SETTING_DIM_STEP: i32 = 20;
 const SCROLL_STEP_DIP: f32 = 48.0;
 
 const ID_SEARCH_EDIT: usize = 201;
 
 const WM_APP_FOCUS_SEARCH: u32 = WM_APP + 11;
 const WM_APP_NEW_NOTE: u32 = WM_APP + 12;
-const WM_APP_OPEN_STUDIO: u32 = WM_APP + 13;
+const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 13;
 const WM_APP_ESCAPE: u32 = WM_APP + 14;
 const SAVED_BADGE_TIMER_ID: usize = 10;
 const SAVED_BADGE_DURATION_MS: u32 = 2000;
@@ -113,7 +112,7 @@ pub enum ManagerUiEvent {
     ShowAll,
     HideAll,
     SaveSettings(AppSettings),
-    ApplyOpacityToAllNotes(u8),
+    UpdateAction,
     ResetDefaultSettings,
     OpenDataFolder,
 }
@@ -178,24 +177,21 @@ struct ManagerInner {
     system_is_dark: bool,
     tab: ManagerTab,
     filter: VisibilityFilter,
-    studio_section: StudioSection,
     sidebar_override: Option<bool>,
     notes_scroll_y: f32,
-    studio_scroll_y: f32,
+    settings_scroll_y: f32,
     notes: Vec<Note>,
     any_visible_notes: bool,
     selected_note_id: Option<NoteId>,
     settings: AppSettings,
     data_dir: String,
+    update_status: UpdateUiStatus,
     search_focused: bool,
     has_search_text: bool,
     hovered: ManagerHit,
     pressed: ManagerHit,
     dragging_scrollbar: bool,
     scrollbar_grab_offset_dip: f32,
-    dragging_opacity_slider: bool,
-    dragging_preview_opacity_slider: bool,
-    opacity_drag_initial: Option<u8>,
     tracking_mouse: bool,
     show_saved_badge: bool,
     context_menu: Option<ContextMenuState>,
@@ -226,15 +222,21 @@ impl ManagerInner {
         )
     }
 
-    fn studio_layout(&self, w: f32, h: f32) -> StudioViewLayout {
-        compute_studio_view(
+    fn settings_layout(&self, w: f32, h: f32) -> SettingsViewLayout {
+        compute_settings_view(
             w,
             h,
-            self.studio_section,
-            self.studio_scroll_y,
+            self.settings_scroll_y,
             self.sidebar_override,
             self.has_search_text,
             self.filter_counts(),
+        )
+    }
+
+    fn is_update_btn_busy(&self) -> bool {
+        matches!(
+            self.update_status,
+            UpdateUiStatus::Checking | UpdateUiStatus::Downloading { .. }
         )
     }
 }
@@ -263,7 +265,7 @@ impl Drop for PaintGuard<'_> {
     }
 }
 
-/// Resizable macOS Floating Split View Direct2D Manager & Customization Studio window.
+/// Resizable macOS Floating Split View Direct2D Manager & Settings window.
 pub struct ManagerWindow {
     hwnd: HWND,
     // Keep icons alive strictly longer than `hwnd` (dropped after `DestroyWindow`).
@@ -273,7 +275,7 @@ pub struct ManagerWindow {
 }
 
 impl ManagerWindow {
-    /// Creates the Manager & Studio window (initially hidden; call `show_and_focus` to show).
+    /// Creates the Manager & Settings window (initially hidden; call `show_and_focus` to show).
     pub fn create(
         settings: &AppSettings,
         system_is_dark: bool,
@@ -320,24 +322,21 @@ impl ManagerWindow {
                 system_is_dark,
                 tab: ManagerTab::Notes,
                 filter: VisibilityFilter::All,
-                studio_section: StudioSection::Appearance,
                 sidebar_override: None,
                 notes_scroll_y: 0.0,
-                studio_scroll_y: 0.0,
+                settings_scroll_y: 0.0,
                 notes: Vec::new(),
                 any_visible_notes: false,
                 selected_note_id: None,
                 settings: validated_settings,
                 data_dir,
+                update_status: UpdateUiStatus::Idle,
                 search_focused: false,
                 has_search_text: false,
                 hovered: ManagerHit::None,
                 pressed: ManagerHit::None,
                 dragging_scrollbar: false,
                 scrollbar_grab_offset_dip: 0.0,
-                dragging_opacity_slider: false,
-                dragging_preview_opacity_slider: false,
-                opacity_drag_initial: None,
                 tracking_mouse: false,
                 show_saved_badge: false,
                 context_menu: None,
@@ -535,6 +534,29 @@ impl ManagerWindow {
         invalidate(self.hwnd);
     }
 
+    pub fn set_update_status(&self, status: UpdateUiStatus) {
+        let repaint = window_state(self.hwnd).is_some_and(|state| {
+            let mut inner = state.inner.borrow_mut();
+            let changed = inner.update_status != status;
+            inner.update_status = status;
+            changed && inner.tab == ManagerTab::Settings
+        });
+        if repaint {
+            invalidate(self.hwnd);
+        }
+    }
+
+    pub fn open_settings(&self) {
+        if let Some(state) = window_state(self.hwnd) {
+            let mut inner = state.inner.borrow_mut();
+            inner.tab = ManagerTab::Settings;
+            inner.settings_scroll_y = 0.0;
+            inner.search_focused = false;
+        }
+        sync_search_edit(self.hwnd);
+        invalidate(self.hwnd);
+    }
+
     pub fn notify_settings_saved(&self) {
         let repaint = window_state(self.hwnd).is_some_and(|state| {
             let mut inner = state.inner.borrow_mut();
@@ -650,21 +672,6 @@ pub(crate) fn hovered_card_id(hit: &ManagerHit) -> Option<&str> {
         | ManagerHit::CardColor(id)
         | ManagerHit::CardToggleVisibility(id) => Some(id.as_str()),
         _ => None,
-    }
-}
-
-pub(crate) fn adjust_setting_dimension(current: i32, delta: i32, is_width: bool) -> i32 {
-    let mut dummy = AppSettings::default();
-    if is_width {
-        dummy.default_width = current.saturating_add(delta);
-    } else {
-        dummy.default_height = current.saturating_add(delta);
-    }
-    let validated = dummy.validated();
-    if is_width {
-        validated.default_width
-    } else {
-        validated.default_height
     }
 }
 
@@ -911,7 +918,7 @@ unsafe extern "system" fn edit_subclass_proc(
             if is_ctrl_down() && vk == VK_OEM_COMMA.0 {
                 // SAFETY: `parent` is the owning `ManagerWindow`.
                 unsafe {
-                    let _ = PostMessageW(Some(parent), WM_APP_OPEN_STUDIO, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(Some(parent), WM_APP_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
                 }
                 return LRESULT(0);
             }
@@ -1037,7 +1044,7 @@ fn sync_search_edit(hwnd: HWND) {
                 (inner.search_focused || inner.has_search_text).then_some(layout.search_edit_rect)
             }
             ManagerTab::Settings => {
-                let layout = inner.studio_layout(w, h);
+                let layout = inner.settings_layout(w, h);
                 (inner.search_focused || inner.has_search_text)
                     .then(|| layout.shell.sidebar.as_ref().map(|sb| sb.search_edit_rect))
                     .flatten()
@@ -1196,8 +1203,8 @@ fn hit_test_current(hwnd: HWND, x_dip: f32, y_dip: f32) -> ManagerHit {
                 hit_test_notes(&layout, x_dip, y_dip)
             }
             ManagerTab::Settings => {
-                let layout = inner.studio_layout(w, h);
-                hit_test_studio(&layout, x_dip, y_dip)
+                let layout = inner.settings_layout(w, h);
+                hit_test_settings(&layout, x_dip, y_dip)
             }
         }
     })
@@ -1243,9 +1250,6 @@ fn hide_manager_window(hwnd: HWND) {
         inner.hovered = ManagerHit::None;
         inner.pressed = ManagerHit::None;
         inner.dragging_scrollbar = false;
-        inner.dragging_opacity_slider = false;
-        inner.dragging_preview_opacity_slider = false;
-        inner.opacity_drag_initial = None;
     }
     // SAFETY: `hwnd` is valid; pause toast timer while hidden so alerts are not missed.
     unsafe {
@@ -1395,22 +1399,24 @@ fn paint_manager(hwnd: HWND) {
                 inner.notes_scroll_y = scroll_y;
             }
             ManagerTab::Settings => {
-                let layout = inner.studio_layout(w, h);
+                let layout = inner.settings_layout(w, h);
                 let scroll_y = layout.scroll_y;
                 let settings_clone = inner.settings.clone();
                 let data_dir = inner.data_dir.clone();
+                let update_status = inner.update_status.clone();
                 let saved_badge = inner.show_saved_badge;
                 let has_search_text = inner.has_search_text;
-                let rstate = StudioRenderState {
+                let rstate = SettingsRenderState {
                     is_dark,
                     settings: &settings_clone,
                     data_dir_display: &data_dir,
+                    update_status: &update_status,
                     saved_badge_visible: saved_badge,
                     has_search_text,
                     hover: &inner.hovered,
                     pressed: &inner.pressed,
                 };
-                let _ = inner.renderer.render_studio(
+                let _ = inner.renderer.render_settings(
                     hwnd,
                     pw as u32,
                     ph as u32,
@@ -1419,7 +1425,7 @@ fn paint_manager(hwnd: HWND) {
                     &rstate,
                     &overlay,
                 );
-                inner.studio_scroll_y = scroll_y;
+                inner.settings_scroll_y = scroll_y;
             }
         }
     }
@@ -1512,7 +1518,7 @@ fn confirm_reset_defaults(hwnd: HWND) {
         inner.confirm_modal = Some(ConfirmModalState {
             action: ConfirmAction::ResetDefaultSettings,
             title: "Khôi phục cài đặt mặc định?".to_string(),
-            message: "Tất cả tùy chọn giao diện, kích thước và hành vi sẽ trở về mặc định.\nCác ghi chú của bạn không bị xóa."
+            message: "Tất cả cài đặt sẽ trở về mặc định (giao diện tối, ghim trên cùng, tắt tự động ẩn).\nCác ghi chú của bạn không bị xóa."
                 .to_string(),
             confirm_label: "Khôi phục",
             is_destructive: false,
@@ -1525,40 +1531,6 @@ fn confirm_reset_defaults(hwnd: HWND) {
     if changed {
         sync_search_edit(hwnd);
         invalidate(hwnd);
-    }
-}
-
-fn apply_opacity_slider_x(hwnd: HWND, x_dip: f32) -> Option<u8> {
-    let (w, h) = client_size_dip(hwnd)?;
-    let state = window_state(hwnd)?;
-    let mut inner = state.inner.borrow_mut();
-    if inner.tab != ManagerTab::Settings || inner.studio_section != StudioSection::Appearance {
-        return None;
-    }
-    let layout = inner.studio_layout(w, h);
-    let next = opacity_from_horizontal_slider(x_dip, layout.opacity_slider_track);
-    if inner.settings.default_style.opacity != next {
-        inner.settings.default_style.opacity = next;
-        Some(next)
-    } else {
-        None
-    }
-}
-
-fn apply_preview_opacity_slider_y(hwnd: HWND, y_dip: f32) -> Option<u8> {
-    let (w, h) = client_size_dip(hwnd)?;
-    let state = window_state(hwnd)?;
-    let mut inner = state.inner.borrow_mut();
-    if inner.tab != ManagerTab::Settings || inner.studio_section != StudioSection::Appearance {
-        return None;
-    }
-    let layout = inner.studio_layout(w, h);
-    let next = opacity_from_vertical_slider(y_dip, layout.preview_opacity_track);
-    if inner.settings.default_style.opacity != next {
-        inner.settings.default_style.opacity = next;
-        Some(next)
-    } else {
-        None
     }
 }
 
@@ -1673,22 +1645,11 @@ fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
             sync_search_edit(hwnd);
             invalidate(hwnd);
         }
-        ManagerHit::SelectStudioSection(sec) => {
-            if let Some(state) = window_state(hwnd) {
-                let mut inner = state.inner.borrow_mut();
-                inner.tab = ManagerTab::Settings;
-                inner.studio_section = sec;
-                inner.studio_scroll_y = 0.0;
-                inner.search_focused = false;
-            }
-            sync_search_edit(hwnd);
-            invalidate(hwnd);
-        }
         ManagerHit::OpenSettings => {
             if let Some(state) = window_state(hwnd) {
                 let mut inner = state.inner.borrow_mut();
                 inner.tab = ManagerTab::Settings;
-                inner.studio_scroll_y = 0.0;
+                inner.settings_scroll_y = 0.0;
                 inner.search_focused = false;
             }
             sync_search_edit(hwnd);
@@ -1767,52 +1728,14 @@ fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
                 },
             );
         }
-        ManagerHit::SettingAppearance(mode) => {
-            update_and_save_settings(hwnd, |s| s.appearance = mode);
-        }
-        ManagerHit::SettingTheme(theme) => {
-            update_and_save_settings(hwnd, |s| s.default_style.theme = theme);
-        }
-        ManagerHit::PreviewNoteCard => {
-            update_and_save_settings(hwnd, |s| {
-                s.default_style.theme = next_theme(&s.default_style.theme).to_string();
-            });
-        }
-        ManagerHit::SettingBorderStyle(style) => {
-            update_and_save_settings(hwnd, |s| s.note_border_style = style);
-        }
-        ManagerHit::SettingFontSize(font_size) => {
-            update_and_save_settings(hwnd, |s| s.default_font_size = font_size);
-        }
-        ManagerHit::SettingSizePreset(idx) => {
-            if let Some(&(_, w, h)) = NOTE_SIZE_PRESETS.get(idx) {
-                update_and_save_settings(hwnd, |s| {
-                    s.default_width = w;
-                    s.default_height = h;
-                });
-            }
-        }
-        ManagerHit::SettingWidthMinus => {
-            update_and_save_settings(hwnd, |s| {
-                s.default_width = adjust_setting_dimension(s.default_width, -SETTING_DIM_STEP, true);
-            });
-        }
-        ManagerHit::SettingWidthPlus => {
-            update_and_save_settings(hwnd, |s| {
-                s.default_width = adjust_setting_dimension(s.default_width, SETTING_DIM_STEP, true);
-            });
-        }
-        ManagerHit::SettingHeightMinus => {
-            update_and_save_settings(hwnd, |s| {
-                s.default_height =
-                    adjust_setting_dimension(s.default_height, -SETTING_DIM_STEP, false);
-            });
-        }
-        ManagerHit::SettingHeightPlus => {
-            update_and_save_settings(hwnd, |s| {
-                s.default_height =
-                    adjust_setting_dimension(s.default_height, SETTING_DIM_STEP, false);
-            });
+        ManagerHit::SettingLightModeToggle => {
+            let currently_dark = window_state(hwnd).is_some_and(|s| s.inner.borrow().is_dark());
+            let next_mode = if currently_dark {
+                AppearanceMode::Light
+            } else {
+                AppearanceMode::Dark
+            };
+            update_and_save_settings(hwnd, |s| s.appearance = next_mode);
         }
         ManagerHit::SettingStartupToggle => {
             update_and_save_settings(hwnd, |s| s.launch_on_startup = !s.launch_on_startup);
@@ -1844,6 +1767,12 @@ fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
                 });
             }
         }
+        ManagerHit::UpdateAction => {
+            let busy = window_state(hwnd).is_some_and(|s| s.inner.borrow().is_update_btn_busy());
+            if !busy {
+                emit_event(hwnd, ManagerUiEvent::UpdateAction);
+            }
+        }
         ManagerHit::OpenDataFolder => {
             emit_event(hwnd, ManagerUiEvent::OpenDataFolder);
         }
@@ -1851,8 +1780,6 @@ fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
             confirm_reset_defaults(hwnd);
         }
         ManagerHit::None
-        | ManagerHit::SettingOpacitySlider
-        | ManagerHit::PreviewOpacitySlider
         | ManagerHit::ScrollbarThumb
         | ManagerHit::ScrollbarTrack => {}
     }
@@ -1876,7 +1803,7 @@ fn update_and_save_settings(hwnd: HWND, mutate: impl FnOnce(&mut AppSettings)) {
     }
 }
 
-/// Window procedure for the Manager & Customization Studio window.
+/// Window procedure for the Manager & Settings window.
 ///
 /// # Safety
 /// Invoked by Win32 with valid window message arguments matching `msg`.
@@ -2051,11 +1978,14 @@ unsafe extern "system" fn manager_wnd_proc(
                 } else {
                     ManagerHit::None
                 };
+                let update_busy = hit == ManagerHit::UpdateAction
+                    && window_state(hwnd).is_some_and(|s| s.inner.borrow().is_update_btn_busy());
                 let cursor_id = match hit {
                     ManagerHit::SearchBox => IDC_IBEAM,
                     ManagerHit::None
                     | ManagerHit::ModalBackdrop
                     | ManagerHit::ContextMenuBackdrop => IDC_ARROW,
+                    ManagerHit::UpdateAction if update_busy => IDC_ARROW,
                     _ => IDC_HAND,
                 };
                 // SAFETY: Loads a standard shared system cursor constant.
@@ -2129,11 +2059,11 @@ unsafe extern "system" fn manager_wnd_proc(
             emit_event(hwnd, ManagerUiEvent::NewNote);
             LRESULT(0)
         }
-        WM_APP_OPEN_STUDIO => {
+        WM_APP_OPEN_SETTINGS => {
             if let Some(state) = window_state(hwnd) {
                 let mut inner = state.inner.borrow_mut();
                 inner.tab = ManagerTab::Settings;
-                inner.studio_scroll_y = 0.0;
+                inner.settings_scroll_y = 0.0;
                 inner.search_focused = false;
             }
             sync_search_edit(hwnd);
@@ -2186,7 +2116,7 @@ unsafe extern "system" fn manager_wnd_proc(
                 if let Some(state) = window_state(hwnd) {
                     let mut inner = state.inner.borrow_mut();
                     inner.tab = ManagerTab::Settings;
-                    inner.studio_scroll_y = 0.0;
+                    inner.settings_scroll_y = 0.0;
                 }
                 sync_search_edit(hwnd);
                 invalidate(hwnd);
@@ -2245,19 +2175,14 @@ unsafe extern "system" fn manager_wnd_proc(
             let x_dip = px_to_dip(px, dpi);
             let y_dip = px_to_dip(py, dpi);
 
-            let (drag_sb, drag_op, drag_preview_op, need_track) =
-                window_state(hwnd).map_or((false, false, false, false), |s| {
+            let (drag_sb, need_track) =
+                window_state(hwnd).map_or((false, false), |s| {
                     let mut inner = s.inner.borrow_mut();
                     let need = !inner.tracking_mouse;
                     if need {
                         inner.tracking_mouse = true;
                     }
-                    (
-                        inner.dragging_scrollbar,
-                        inner.dragging_opacity_slider,
-                        inner.dragging_preview_opacity_slider,
-                        need,
-                    )
+                    (inner.dragging_scrollbar, need)
                 });
             if need_track {
                 let mut tme = TRACKMOUSEEVENT {
@@ -2270,20 +2195,6 @@ unsafe extern "system" fn manager_wnd_proc(
                 unsafe {
                     let _ = TrackMouseEvent(&mut tme);
                 }
-            }
-
-            if drag_op {
-                if apply_opacity_slider_x(hwnd, x_dip).is_some() {
-                    invalidate(hwnd);
-                }
-                return LRESULT(0);
-            }
-
-            if drag_preview_op {
-                if apply_preview_opacity_slider_y(hwnd, y_dip).is_some() {
-                    invalidate(hwnd);
-                }
-                return LRESULT(0);
             }
 
             if drag_sb {
@@ -2307,11 +2218,11 @@ unsafe extern "system" fn manager_wnd_proc(
                             }
                         }
                         ManagerTab::Settings => {
-                            let layout = inner.studio_layout(w, h);
+                            let layout = inner.settings_layout(w, h);
                             if let (Some(track), Some(thumb)) =
                                 (layout.scrollbar_track, layout.scrollbar_thumb)
                             {
-                                inner.studio_scroll_y = scrollbar_scroll_from_thumb_top(
+                                inner.settings_scroll_y = scrollbar_scroll_from_thumb_top(
                                     y_dip - grab,
                                     track,
                                     thumb.height(),
@@ -2373,44 +2284,12 @@ unsafe extern "system" fn manager_wnd_proc(
                 }
             }
 
-            if hit == ManagerHit::SettingOpacitySlider {
-                if let Some(state) = window_state(hwnd) {
-                    let mut inner = state.inner.borrow_mut();
-                    inner.dragging_opacity_slider = true;
-                    inner.opacity_drag_initial = Some(inner.settings.default_style.opacity);
-                    inner.pressed = hit;
-                }
-                // SAFETY: Capture drag events until release or capture loss.
-                unsafe {
-                    let _ = SetCapture(hwnd);
-                }
-                let _ = apply_opacity_slider_x(hwnd, x_dip);
-                invalidate(hwnd);
-                return LRESULT(0);
-            }
-
-            if hit == ManagerHit::PreviewOpacitySlider {
-                if let Some(state) = window_state(hwnd) {
-                    let mut inner = state.inner.borrow_mut();
-                    inner.dragging_preview_opacity_slider = true;
-                    inner.opacity_drag_initial = Some(inner.settings.default_style.opacity);
-                    inner.pressed = hit;
-                }
-                // SAFETY: Capture drag events until release or capture loss.
-                unsafe {
-                    let _ = SetCapture(hwnd);
-                }
-                let _ = apply_preview_opacity_slider_y(hwnd, y_dip);
-                invalidate(hwnd);
-                return LRESULT(0);
-            }
-
             if hit == ManagerHit::ScrollbarThumb {
                 if let Some(state) = window_state(hwnd) {
                     let mut inner = state.inner.borrow_mut();
                     let thumb_top = match inner.tab {
                         ManagerTab::Notes => inner.notes_layout(w, h).scrollbar_thumb.map(|t| t.top),
-                        ManagerTab::Settings => inner.studio_layout(w, h).scrollbar_thumb.map(|t| t.top),
+                        ManagerTab::Settings => inner.settings_layout(w, h).scrollbar_thumb.map(|t| t.top),
                     };
                     inner.scrollbar_grab_offset_dip = thumb_top.map_or(0.0, |t| y_dip - t);
                     inner.dragging_scrollbar = true;
@@ -2441,11 +2320,11 @@ unsafe extern "system" fn manager_wnd_proc(
                             }
                         }
                         ManagerTab::Settings => {
-                            let layout = inner.studio_layout(w, h);
+                            let layout = inner.settings_layout(w, h);
                             if let (Some(track), Some(thumb)) =
                                 (layout.scrollbar_track, layout.scrollbar_thumb)
                             {
-                                inner.studio_scroll_y = scrollbar_scroll_from_thumb_top(
+                                inner.settings_scroll_y = scrollbar_scroll_from_thumb_top(
                                     y_dip - thumb.height() * 0.5,
                                     track,
                                     thumb.height(),
@@ -2475,15 +2354,12 @@ unsafe extern "system" fn manager_wnd_proc(
             let x_dip = px_to_dip(px, dpi);
             let y_dip = px_to_dip(py, dpi);
 
-            let (was_sb, was_op, was_preview_op, initial_op, pressed) = window_state(hwnd).map_or(
-                (false, false, false, None, ManagerHit::None),
+            let (was_sb, pressed) = window_state(hwnd).map_or(
+                (false, ManagerHit::None),
                 |s| {
                     let mut inner = s.inner.borrow_mut();
                     (
                         std::mem::replace(&mut inner.dragging_scrollbar, false),
-                        std::mem::replace(&mut inner.dragging_opacity_slider, false),
-                        std::mem::replace(&mut inner.dragging_preview_opacity_slider, false),
-                        inner.opacity_drag_initial.take(),
                         std::mem::replace(&mut inner.pressed, ManagerHit::None),
                     )
                 },
@@ -2493,24 +2369,6 @@ unsafe extern "system" fn manager_wnd_proc(
                 let _ = ReleaseCapture();
             }
 
-            if was_op || was_preview_op {
-                if was_op {
-                    let _ = apply_opacity_slider_x(hwnd, x_dip);
-                } else {
-                    let _ = apply_preview_opacity_slider_y(hwnd, y_dip);
-                }
-                let final_settings = window_state(hwnd).map(|s| {
-                    let inner = s.inner.borrow();
-                    (inner.settings.clone(), inner.settings.default_style.opacity)
-                });
-                if let Some((settings, cur_op)) = final_settings
-                    && initial_op != Some(cur_op)
-                {
-                    emit_event(hwnd, ManagerUiEvent::SaveSettings(settings));
-                }
-                invalidate(hwnd);
-                return LRESULT(0);
-            }
             if was_sb {
                 invalidate(hwnd);
                 return LRESULT(0);
@@ -2524,24 +2382,10 @@ unsafe extern "system" fn manager_wnd_proc(
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            let pending_save = window_state(hwnd).and_then(|s| {
+            if let Some(s) = window_state(hwnd) {
                 let mut inner = s.inner.borrow_mut();
                 inner.dragging_scrollbar = false;
-                let was_op = std::mem::replace(&mut inner.dragging_opacity_slider, false);
-                let was_preview_op =
-                    std::mem::replace(&mut inner.dragging_preview_opacity_slider, false);
-                let init_op = inner.opacity_drag_initial.take();
                 inner.pressed = ManagerHit::None;
-                if (was_op || was_preview_op)
-                    && init_op != Some(inner.settings.default_style.opacity)
-                {
-                    Some(inner.settings.clone())
-                } else {
-                    None
-                }
-            });
-            if let Some(settings) = pending_save {
-                emit_event(hwnd, ManagerUiEvent::SaveSettings(settings));
             }
             invalidate(hwnd);
             LRESULT(0)
@@ -2592,23 +2436,6 @@ unsafe extern "system" fn manager_wnd_proc(
             if delta == 0 {
                 return LRESULT(0);
             }
-            let (sx, sy) = extract_signed_coords(lparam);
-            let mut pt = POINT { x: sx, y: sy };
-            // SAFETY: `hwnd` is valid and `pt` is writable stack storage.
-            let hit = if unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool() {
-                let dpi = window_state(hwnd).map_or(96, |s| s.inner.borrow().dpi);
-                hit_test_current(hwnd, px_to_dip(pt.x, dpi), px_to_dip(pt.y, dpi))
-            } else {
-                ManagerHit::None
-            };
-            if hit == ManagerHit::SettingOpacitySlider || hit == ManagerHit::PreviewOpacitySlider {
-                let step = if delta > 0 { 1 } else { -1 };
-                update_and_save_settings(hwnd, |s| {
-                    s.default_style.opacity = step_opacity(s.default_style.opacity, step);
-                });
-                return LRESULT(0);
-            }
-
             let step_y = -(delta as f32 / 120.0) * SCROLL_STEP_DIP;
             if let Some((w, h)) = client_size_dip(hwnd)
                 && let Some(state) = window_state(hwnd)
@@ -2620,9 +2447,9 @@ unsafe extern "system" fn manager_wnd_proc(
                         inner.notes_scroll_y = (inner.notes_scroll_y + step_y).clamp(0.0, layout.max_scroll);
                     }
                     ManagerTab::Settings => {
-                        let layout = inner.studio_layout(w, h);
-                        inner.studio_scroll_y =
-                            (inner.studio_scroll_y + step_y).clamp(0.0, layout.max_scroll);
+                        let layout = inner.settings_layout(w, h);
+                        inner.settings_scroll_y =
+                            (inner.settings_scroll_y + step_y).clamp(0.0, layout.max_scroll);
                     }
                 }
             }
@@ -2639,11 +2466,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dimension_and_auto_hide_adjustments_clamp_properly() {
-        assert_eq!(adjust_setting_dimension(200, -40, true), 200);
-        assert_eq!(adjust_setting_dimension(280, 20, true), 300);
-        assert_eq!(adjust_setting_dimension(150, -20, false), 150);
-
+    fn auto_hide_adjustments_clamp_properly() {
         assert_eq!(adjust_auto_hide_minutes(15, true), 20);
         assert_eq!(adjust_auto_hide_minutes(15, false), 14);
         assert_eq!(adjust_auto_hide_minutes(1, false), MIN_AUTO_HIDE_MINUTES);
