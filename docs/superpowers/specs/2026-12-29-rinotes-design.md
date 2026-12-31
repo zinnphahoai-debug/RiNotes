@@ -2,7 +2,7 @@
 
 **Ngày tạo:** 2026-12-29
 **Trạng thái:** Đã được duyệt (cập nhật theo hình mẫu và tên RiNotes)
-**Thư mục dự án:** `k:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes`
+**Thư mục dự án:** `<thư-mục-repo>/RiNotes`
 **Nền tảng mục tiêu:** Windows 10 / 11 (x86_64)
 **Ngôn ngữ & Công nghệ:** Rust (1.101+), Win32 API qua crate `windows` + trình soạn thảo `RichEdit` gốc của Windows (`Msftedit.dll`)
 
@@ -52,7 +52,7 @@ Khi làm việc trên máy tính (duyệt web, viết tài liệu, lập trình,
 - **Hệ điều hành:** Windows 10 (1903+) và Windows 11, hỗ trợ đa màn hình & độ phóng đại DPI độc lập từng màn hình (`Per-Monitor DPI Awareness V2`).
 - **Giới hạn tự nhiên của Windows với Always on Top:** `WS_EX_TOPMOST` nổi trên hầu hết ứng dụng thông thường và cửa sổ toàn màn hình borderless, nhưng không thể đè lên game chạy chế độ fullscreen độc quyền (DirectX/Vulkan exclusive fullscreen).
 - **Quyền thực thi:** Chỉ dùng quyền người dùng thông thường.
-- **Tổ chức thư mục tập trung:** Toàn bộ mã nguồn, tài liệu và dữ liệu lưu trữ mặc định nằm gọn trong `k:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes\`.
+- **Tổ chức thư mục tập trung:** Toàn bộ mã nguồn, tài liệu và dữ liệu lưu trữ mặc định nằm gọn trong `<thư-mục-repo>/RiNotes/`.
 - **Công cụ biên dịch:** Rust MSVC (`rustc 1.101+`), khai báo crate `windows` tập trung một lần ở `Cargo.toml` gốc, bật `undocumented_unsafe_blocks = "deny"` cho toàn bộ dự án.
 
 ---
@@ -172,7 +172,7 @@ Mỗi ghi chú đang mở là một cửa sổ Win32 độc lập, hiển thị 
 
 ## 7. Kiến trúc mã nguồn Rust
 
-Toàn bộ dự án nằm trong `k:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes\`:
+Toàn bộ dự án nằm trong `<thư-mục-repo>/RiNotes/`:
 
 ```text
 RiNotes/

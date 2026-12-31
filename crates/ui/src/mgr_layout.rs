@@ -170,6 +170,8 @@ pub enum ManagerHit {
     SettingAutoHidePreset(u32),
     SettingAutoHideMinus,
     SettingAutoHidePlus,
+    SettingAutoUpdateToggle,
+    SettingEncryptNotesToggle,
     UpdateAction,
     OpenDataFolder,
     ResetDefaults,
@@ -281,10 +283,14 @@ pub struct SettingsViewLayout {
     pub update_version_rect: RectF,
     pub update_status_rect: RectF,
     pub update_btn: RectF,
+    pub auto_update_row: RectF,
+    pub auto_update_toggle: RectF,
     // 4. Data folder
     pub data_group: RectF,
     pub data_path_rect: RectF,
     pub open_folder_btn: RectF,
+    pub encrypt_notes_row: RectF,
+    pub encrypt_notes_toggle: RectF,
     // 5. Keyboard shortcuts
     pub shortcuts_group: RectF,
     pub shortcut_rows: [RectF; 5],
@@ -965,9 +971,13 @@ pub fn compute_settings_view(
         update_version_rect: ZERO_RECT,
         update_status_rect: ZERO_RECT,
         update_btn: ZERO_RECT,
+        auto_update_row: ZERO_RECT,
+        auto_update_toggle: ZERO_RECT,
         data_group: ZERO_RECT,
         data_path_rect: ZERO_RECT,
         open_folder_btn: ZERO_RECT,
+        encrypt_notes_row: ZERO_RECT,
+        encrypt_notes_toggle: ZERO_RECT,
         shortcuts_group: ZERO_RECT,
         shortcut_rows: [ZERO_RECT; 5],
         reset_defaults_btn: ZERO_RECT,
@@ -1100,13 +1110,15 @@ fn layout_settings_rects(
 
     // 3. Version & Auto-Update (stacks button cleanly below text on narrow windows)
     let stacked_update = col_w < 390.0;
-    let up_h = if stacked_update { 148.0 } else { 108.0 };
+    let up_top_h = if stacked_update { 148.0 } else { 108.0 };
+    let auto_row_h = 44.0;
+    let up_h = up_top_h + auto_row_h;
     let ug = RectF::from_xywh(col_x, y, col_w, up_h);
     out.update_group = ug;
     let logo_sz = 48.0;
     out.update_logo_rect = RectF::from_xywh(
         ug.left + inner_pad,
-        ug.top + if stacked_update { 18.0 } else { (up_h - logo_sz) * 0.5 },
+        ug.top + if stacked_update { 18.0 } else { (up_top_h - logo_sz) * 0.5 },
         logo_sz,
         logo_sz,
     );
@@ -1116,12 +1128,17 @@ fn layout_settings_rects(
     let (tr, update_btn) = if stacked_update {
         (
             ug.right - inner_pad,
-            RectF::from_xywh(ug.left + inner_pad, ug.bottom - 16.0 - btn_h, col_w - inner_pad * 2.0, btn_h),
+            RectF::from_xywh(
+                ug.left + inner_pad,
+                ug.top + up_top_h - 16.0 - btn_h,
+                col_w - inner_pad * 2.0,
+                btn_h,
+            ),
         )
     } else {
         let btn = RectF::from_xywh(
             ug.right - inner_pad - btn_w,
-            ug.center_y() - btn_h * 0.5,
+            ug.top + (up_top_h - btn_h) * 0.5,
             btn_w,
             btn_h,
         );
@@ -1131,10 +1148,19 @@ fn layout_settings_rects(
     out.update_title_rect = RectF::new(tx, ug.top + 16.0, tr, ug.top + 40.0);
     out.update_version_rect = RectF::new(tx, ug.top + 40.0, tr, ug.top + 58.0);
     out.update_status_rect = RectF::new(tx, ug.top + 60.0, tr, ug.top + 96.0);
+    out.auto_update_row = RectF::from_xywh(ug.left, ug.top + up_top_h, ug.width(), auto_row_h);
+    out.auto_update_toggle = RectF::from_xywh(
+        ug.right - inner_pad - TOGGLE_W,
+        out.auto_update_row.center_y() - TOGGLE_H * 0.5,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
     y += up_h + group_gap;
 
-    // 4. Data folder
-    let data_h = 92.0;
+    // 4. Data folder + optional DPAPI encryption
+    let data_top_h = 92.0;
+    let enc_row_h = 54.0;
+    let data_h = data_top_h + enc_row_h;
     let dg = RectF::from_xywh(col_x, y, col_w, data_h);
     out.data_group = dg;
     let open_w = 104.0;
@@ -1149,6 +1175,13 @@ fn layout_settings_rects(
         dg.top + 44.0,
         (out.open_folder_btn.left - 10.0).max(dg.left + inner_pad + 40.0),
         dg.top + 78.0,
+    );
+    out.encrypt_notes_row = RectF::from_xywh(dg.left, dg.top + data_top_h, dg.width(), enc_row_h);
+    out.encrypt_notes_toggle = RectF::from_xywh(
+        dg.right - inner_pad - TOGGLE_W,
+        out.encrypt_notes_row.center_y() - TOGGLE_H * 0.5,
+        TOGGLE_W,
+        TOGGLE_H,
     );
     y += data_h + group_gap;
 
@@ -1348,11 +1381,17 @@ pub fn hit_test_settings(layout: &SettingsViewLayout, x: f32, y: f32) -> Manager
     if layout.autohide_plus.contains(x, y) {
         return ManagerHit::SettingAutoHidePlus;
     }
+    if layout.auto_update_row.contains(x, y) || layout.auto_update_toggle.contains(x, y) {
+        return ManagerHit::SettingAutoUpdateToggle;
+    }
     if layout.update_btn.contains(x, y) {
         return ManagerHit::UpdateAction;
     }
     if layout.open_folder_btn.contains(x, y) {
         return ManagerHit::OpenDataFolder;
+    }
+    if layout.encrypt_notes_row.contains(x, y) || layout.encrypt_notes_toggle.contains(x, y) {
+        return ManagerHit::SettingEncryptNotesToggle;
     }
     if layout.reset_defaults_btn.contains(x, y) {
         return ManagerHit::ResetDefaults;
@@ -1673,6 +1712,14 @@ mod tests {
             ManagerHit::SettingAutoHidePreset(30)
         );
         assert_eq!(
+            hit_test_settings(
+                &wide,
+                wide.auto_update_toggle.center_x(),
+                wide.auto_update_toggle.center_y()
+            ),
+            ManagerHit::SettingAutoUpdateToggle
+        );
+        assert_eq!(
             hit_test_settings(&wide, wide.update_btn.center_x(), wide.update_btn.center_y()),
             ManagerHit::UpdateAction
         );
@@ -1691,6 +1738,14 @@ mod tests {
                 scrolled.open_folder_btn.center_y()
             ),
             ManagerHit::OpenDataFolder
+        );
+        assert_eq!(
+            hit_test_settings(
+                &scrolled,
+                scrolled.encrypt_notes_toggle.center_x(),
+                scrolled.encrypt_notes_toggle.center_y()
+            ),
+            ManagerHit::SettingEncryptNotesToggle
         );
         assert_eq!(
             hit_test_settings(

@@ -227,10 +227,10 @@ mod tests {
 
     #[test]
     fn format_startup_command_quotes_spaces_and_vietnamese_paths() {
-        let path = Path::new(r"K:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes\rinotes.exe");
+        let path = Path::new(r"C:\Dự án\Ghi chú\RiNotes\rinotes.exe");
         assert_eq!(
             format_startup_command(path),
-            r#""K:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes\rinotes.exe""#
+            r#""C:\Dự án\Ghi chú\RiNotes\rinotes.exe""#
         );
     }
 

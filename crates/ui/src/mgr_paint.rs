@@ -1839,7 +1839,11 @@ impl D2dManagerRenderer {
         let (status_text, status_color, btn_label, btn_enabled, btn_primary) =
             match state.update_status {
                 UpdateUiStatus::Idle => (
-                    "Tự động kiểm tra bản mới trong nền.".to_string(),
+                    if s.auto_check_updates {
+                        "Tự động kiểm tra bản mới từ GitHub.".to_string()
+                    } else {
+                        "Đã tắt tự động kiểm tra cập nhật.".to_string()
+                    },
                     pal.text_muted,
                     "Kiểm tra",
                     true,
@@ -1922,6 +1926,32 @@ impl D2dManagerRenderer {
         stroke_round_rect(rt, brush, ubtn, 8.0, btn_border, 1.0);
         self.draw_text(rt, brush, btn_label, &self.formats.ui_small_center, ubtn, btn_fg);
 
+        draw_line(
+            rt,
+            brush,
+            ug.left + 14.0,
+            layout.auto_update_row.top,
+            ug.right - 14.0,
+            layout.auto_update_row.top,
+            pal.border_hairline,
+            0.75,
+            None,
+        );
+        self.draw_text(
+            rt,
+            brush,
+            "Tự động kiểm tra cập nhật",
+            &self.formats.ui_medium,
+            RectF::new(
+                ug.left + 14.0,
+                layout.auto_update_row.top,
+                layout.auto_update_toggle.left - 10.0,
+                layout.auto_update_row.bottom,
+            ),
+            pal.text_primary,
+        );
+        self.draw_toggle_switch(rt, brush, layout.auto_update_toggle, s.auto_check_updates, pal);
+
         // 4. Data folder
         let dg = layout.data_group;
         self.draw_group_card(rt, brush, dg, pal);
@@ -1969,6 +1999,45 @@ impl D2dManagerRenderer {
             1.0,
         );
         self.draw_text(rt, brush, "Mở thư mục", &self.formats.ui_small_center, fbtn, pal.text_primary);
+
+        draw_line(
+            rt,
+            brush,
+            dg.left + 14.0,
+            layout.encrypt_notes_row.top,
+            dg.right - 14.0,
+            layout.encrypt_notes_row.top,
+            pal.border_hairline,
+            0.75,
+            None,
+        );
+        self.draw_text(
+            rt,
+            brush,
+            "Mã hóa ghi chú (Windows DPAPI)",
+            &self.formats.ui_medium,
+            RectF::new(
+                dg.left + 14.0,
+                layout.encrypt_notes_row.top + 6.0,
+                layout.encrypt_notes_toggle.left - 10.0,
+                layout.encrypt_notes_row.top + 28.0,
+            ),
+            pal.text_primary,
+        );
+        self.draw_text(
+            rt,
+            brush,
+            "Chỉ giải mã được trên tài khoản Windows này.",
+            &self.formats.ui_small,
+            RectF::new(
+                dg.left + 14.0,
+                layout.encrypt_notes_row.top + 27.0,
+                layout.encrypt_notes_toggle.left - 10.0,
+                layout.encrypt_notes_row.bottom - 5.0,
+            ),
+            pal.text_muted,
+        );
+        self.draw_toggle_switch(rt, brush, layout.encrypt_notes_toggle, s.encrypt_notes, pal);
 
         // 5. Keyboard shortcuts
         let scg = layout.shortcuts_group;

@@ -1767,6 +1767,12 @@ fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
                 });
             }
         }
+        ManagerHit::SettingAutoUpdateToggle => {
+            update_and_save_settings(hwnd, |s| s.auto_check_updates = !s.auto_check_updates);
+        }
+        ManagerHit::SettingEncryptNotesToggle => {
+            update_and_save_settings(hwnd, |s| s.encrypt_notes = !s.encrypt_notes);
+        }
         ManagerHit::UpdateAction => {
             let busy = window_state(hwnd).is_some_and(|s| s.inner.borrow().is_update_btn_busy());
             if !busy {

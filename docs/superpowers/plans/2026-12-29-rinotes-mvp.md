@@ -4,15 +4,15 @@
 
 **Mục tiêu:** Xây dựng bản MVP Giai đoạn 1 của **RiNotes** — ứng dụng ghi chú nổi thuần Windows bằng Rust, nơi mỗi ghi chú hiển thị tối giản như một tờ giấy note màu pastel có ghim luôn nổi trên các ứng dụng khác, hỗ trợ cuộn gọn tại chỗ & ẩn hẳn, kèm cửa sổ Quản lý & Cài đặt tách biệt.
 
-**Kiến trúc:** Workspace Rust gồm 4 crate (`rinotes-core`, `rinotes-platform`, `rinotes-ui`, `rinotes-app`) đặt trong `k:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes\`. Logic thuần (dữ liệu, cài đặt, tìm kiếm, nắn tọa độ màn hình, trì hoãn lưu) nằm hoàn toàn trong `rinotes-core` không phụ thuộc Windows; dịch vụ hệ điều hành (lưu file an toàn, chống mở trùng, danh sách màn hình, khay hệ thống) nằm ở `rinotes-platform`; cửa sổ ghi chú nổi (`RICHEDIT50W`), bộ vẽ tờ giấy có ghim và cửa sổ Quản lý/Cài đặt nằm ở `rinotes-ui`; `rinotes-app` là điểm khởi chạy mỏng.
+**Kiến trúc:** Workspace Rust gồm 4 crate (`rinotes-core`, `rinotes-platform`, `rinotes-ui`, `rinotes-app`) đặt trong `<thư-mục-repo>/RiNotes/`. Logic thuần (dữ liệu, cài đặt, tìm kiếm, nắn tọa độ màn hình, trì hoãn lưu) nằm hoàn toàn trong `rinotes-core` không phụ thuộc Windows; dịch vụ hệ điều hành (lưu file an toàn, chống mở trùng, danh sách màn hình, khay hệ thống) nằm ở `rinotes-platform`; cửa sổ ghi chú nổi (`RICHEDIT50W`), bộ vẽ tờ giấy có ghim và cửa sổ Quản lý/Cài đặt nằm ở `rinotes-ui`; `rinotes-app` là điểm khởi chạy mỏng.
 
 **Công nghệ chính:** Rust 1.101+ (MSVC), crate `windows` (khai báo tập trung 1 lần ở workspace root), `serde` + `serde_json`, Windows `Msftedit.dll` (`RICHEDIT50W`), Win32 GDI + `WS_EX_LAYERED` (`LWA_COLORKEY | LWA_ALPHA`), `Shell_NotifyIconW`.
 
-**Tài liệu thiết kế:** [2026-12-29-rinotes-design.md](file:///k:/CaNhan/02_DuAn/T%E1%BB%91i%20%C6%B0u%20Winddows/RiNotes/docs/superpowers/specs/2026-12-29-rinotes-design.md)
+**Tài liệu thiết kế:** [2026-12-29-rinotes-design.md](../specs/2026-12-29-rinotes-design.md)
 
 ## Ràng buộc toàn cục
 
-- Thư mục gốc dự án là `k:\CaNhan\02_DuAn\Tối ưu Winddows\RiNotes\`; mã nguồn, tài liệu và dữ liệu mặc định (`data/notes.json`, `data/settings.json`) nằm gọn trong thư mục này (tự động chuyển sang `%LOCALAPPDATA%\RiNotes\` nếu thư mục chạy chỉ đọc).
+- Thư mục gốc dự án là `<thư-mục-repo>/RiNotes/`; mã nguồn, tài liệu và dữ liệu mặc định (`data/notes.json`, `data/settings.json`) nằm gọn trong thư mục này (tự động chuyển sang `%LOCALAPPDATA%\RiNotes\` nếu thư mục chạy chỉ đọc).
 - `crates/core` **tuyệt đối không** phụ thuộc vào `windows` hay `windows-sys`.
 - Toàn bộ feature của crate `windows` khai báo **một lần duy nhất** tại `[workspace.dependencies]` ở `Cargo.toml` gốc và kế thừa bằng `windows.workspace = true`.
 - Bật `[workspace.lints.clippy] undocumented_unsafe_blocks = "deny"` cho mọi crate; mọi khối `unsafe` đều phải có chú thích `// SAFETY:`; toàn bộ tài nguyên Win32 bọc bằng RAII `Drop`.

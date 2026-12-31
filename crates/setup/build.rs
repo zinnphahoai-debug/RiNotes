@@ -32,6 +32,7 @@ fn main() {
         company_name: "RiNotes",
         file_description: "RiNotes Setup",
         internal_name: "rinotes-setup",
+        legal_copyright: "Copyright (c) 2027 zinnphahoai-debug",
         original_filename: "RiNotes-Setup.exe",
         product_name: "RiNotes",
         pkg_version: &pkg_version,

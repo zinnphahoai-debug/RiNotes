@@ -1,21 +1,25 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rinotes_core::envelope::{encode_dpapi_envelope, try_parse_dpapi_envelope};
 use rinotes_core::model::NotesFile;
 use rinotes_core::settings::AppSettings;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HLOCAL, LocalFree};
+use windows::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+};
 use windows::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR, w};
 
 /// Result of loading a persisted JSON file from disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,11 +78,24 @@ impl DataStore {
     }
 
     pub fn load_notes(&self) -> io::Result<LoadOutcome<NotesFile>> {
-        load_json_or_recover(&self.notes_path())
+        load_notes_or_recover(&self.notes_path())
     }
 
     pub fn save_notes(&self, file: &NotesFile) -> io::Result<()> {
-        atomic_save_json(&self.dir, &self.notes_path(), file)
+        self.save_notes_with_encryption(file, false)
+    }
+
+    pub fn save_notes_with_encryption(&self, file: &NotesFile, encrypt: bool) -> io::Result<()> {
+        let plain_bytes = serde_json::to_vec_pretty(file)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let out_bytes = if encrypt {
+            let ciphertext = dpapi_encrypt(&plain_bytes)?;
+            encode_dpapi_envelope(&ciphertext)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+        } else {
+            plain_bytes
+        };
+        atomic_write_bytes(&self.dir, &self.notes_path(), &out_bytes)
     }
 
     pub fn load_settings(&self) -> io::Result<LoadOutcome<AppSettings>> {
@@ -111,7 +128,7 @@ impl Drop for CoTaskMemGuard {
     }
 }
 
-fn local_app_data_dir() -> io::Result<PathBuf> {
+pub(crate) fn local_app_data_dir() -> io::Result<PathBuf> {
     // SAFETY: `FOLDERID_LocalAppData` is a valid static KNOWNFOLDERID reference, and the
     // returned COM-allocated PWSTR is immediately owned by `CoTaskMemGuard`.
     let raw_ptr = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
@@ -231,16 +248,98 @@ pub(crate) fn is_retryable_fs_error_code(code: u32) -> bool {
     matches!(code, WIN32_ERROR_ACCESS_DENIED | WIN32_ERROR_SHARING_VIOLATION)
 }
 
-fn atomic_save_json<T: Serialize>(dir: &Path, dst: &Path, value: &T) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
+struct LocalFreeGuard(*mut u8);
 
+impl Drop for LocalFreeGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by Windows DPAPI (`LocalAlloc`) and is freed once.
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(self.0.cast::<c_void>())));
+            }
+        }
+    }
+}
+
+fn dpapi_encrypt(plaintext: &[u8]) -> io::Result<Vec<u8>> {
+    if plaintext.is_empty() {
+        return Ok(Vec::new());
+    }
+    let len = u32::try_from(plaintext.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "dữ liệu ghi chú quá lớn"))?;
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: len,
+        pbData: plaintext.as_ptr().cast_mut(),
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `in_blob` references `plaintext` for the duration of the synchronous call; on
+    // success, `out_blob.pbData` is immediately owned by `LocalFreeGuard`.
+    unsafe {
+        CryptProtectData(
+            &in_blob,
+            w!("RiNotes Notes"),
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    }
+    .map_err(crate::win32_io_error)?;
+    let _guard = LocalFreeGuard(out_blob.pbData);
+    if out_blob.pbData.is_null() || out_blob.cbData == 0 {
+        return Ok(Vec::new());
+    }
+    // SAFETY: `out_blob.pbData` is non-null with `cbData` initialized bytes kept alive by `_guard`.
+    Ok(unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec())
+}
+
+fn dpapi_decrypt(ciphertext: &[u8]) -> io::Result<Vec<u8>> {
+    if ciphertext.is_empty() {
+        return Ok(Vec::new());
+    }
+    let len = u32::try_from(ciphertext.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "dữ liệu mã hóa quá lớn"))?;
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: len,
+        pbData: ciphertext.as_ptr().cast_mut(),
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: `in_blob` references `ciphertext` for the duration of the synchronous call; on
+    // success, `out_blob.pbData` is immediately owned by `LocalFreeGuard`.
+    unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        )
+    }
+    .map_err(crate::win32_io_error)?;
+    let _guard = LocalFreeGuard(out_blob.pbData);
+    if out_blob.pbData.is_null() || out_blob.cbData == 0 {
+        return Ok(Vec::new());
+    }
+    // SAFETY: `out_blob.pbData` is non-null with `cbData` initialized bytes kept alive by `_guard`.
+    Ok(unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec())
+}
+
+fn atomic_save_json<T: Serialize>(dir: &Path, dst: &Path, value: &T) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    atomic_write_bytes(dir, dst, &bytes)
+}
+
+fn atomic_write_bytes(dir: &Path, dst: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
     let tmp = tmp_path_for(dst);
 
     let write_result = (|| -> io::Result<()> {
         let mut file = File::create(&tmp)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
     })();
@@ -331,6 +430,42 @@ fn move_corrupt_to_unique_backup(src: &Path) -> io::Result<PathBuf> {
                 }
                 return Err(crate::win32_io_error(err));
             }
+        }
+    }
+}
+
+fn load_notes_or_recover(path: &Path) -> io::Result<LoadOutcome<NotesFile>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(LoadOutcome::Missing),
+        Err(err) => return Err(err),
+    };
+
+    if let Some(envelope_res) = try_parse_dpapi_envelope(&bytes) {
+        let ciphertext = envelope_res
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let plaintext = dpapi_decrypt(&ciphertext).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Không thể giải mã ghi chú DPAPI ({err}). Tệp này được giữ nguyên và chỉ giải mã được trên đúng tài khoản Windows đã mã hóa."
+                ),
+            )
+        })?;
+        let file = serde_json::from_slice::<NotesFile>(&plaintext).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Dữ liệu sau giải mã DPAPI không hợp lệ ({err})."),
+            )
+        })?;
+        return Ok(LoadOutcome::Loaded(file));
+    }
+
+    match serde_json::from_slice::<NotesFile>(&bytes) {
+        Ok(value) => Ok(LoadOutcome::Loaded(value)),
+        Err(_) => {
+            let backup_path = move_corrupt_to_unique_backup(path)?;
+            Ok(LoadOutcome::RecoveredCorrupt { backup_path })
         }
     }
 }
@@ -605,5 +740,31 @@ mod tests {
         assert!(is_retryable_fs_error_code(32));
         assert!(!is_retryable_fs_error_code(2));
         assert!(!is_retryable_fs_error_code(183));
+    }
+
+    #[test]
+    fn dpapi_encrypted_notes_roundtrip_and_preserves_unreadable_envelope() {
+        let tmp = TempDirGuard::new("dpapi_roundtrip");
+        let store = DataStore::with_dir(tmp.path());
+        let expected = sample_notes_file("Bí mật tiếng Việt");
+
+        store
+            .save_notes_with_encryption(&expected, true)
+            .expect("save encrypted notes");
+        let raw = fs::read_to_string(store.notes_path()).expect("read raw envelope");
+        assert!(raw.contains("rinotes-dpapi-v1"));
+        assert!(!raw.contains("Bí mật tiếng Việt"));
+
+        let loaded = store.load_notes().expect("load encrypted notes");
+        assert_eq!(loaded, LoadOutcome::Loaded(expected));
+
+        // Corrupt DPAPI payload must return Err and never delete/overwrite notes.json.
+        let bad_env = r#"{"format":"rinotes-dpapi-v1","data":"AQIDBA=="}"#;
+        fs::write(store.notes_path(), bad_env).expect("write unreadable envelope");
+        assert!(store.load_notes().is_err());
+        assert_eq!(
+            fs::read_to_string(store.notes_path()).expect("envelope preserved"),
+            bad_env
+        );
     }
 }

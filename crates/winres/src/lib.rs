@@ -22,6 +22,7 @@ pub struct VersionMetadata<'a> {
     pub company_name: &'a str,
     pub file_description: &'a str,
     pub internal_name: &'a str,
+    pub legal_copyright: &'a str,
     pub original_filename: &'a str,
     pub product_name: &'a str,
     pub pkg_version: &'a str,
@@ -237,6 +238,7 @@ fn build_vs_version_info(meta: &VersionMetadata<'_>) -> Vec<u8> {
         build_version_string_entry("FileDescription", meta.file_description),
         build_version_string_entry("FileVersion", &file_version_str),
         build_version_string_entry("InternalName", meta.internal_name),
+        build_version_string_entry("LegalCopyright", meta.legal_copyright),
         build_version_string_entry("OriginalFilename", meta.original_filename),
         build_version_string_entry("ProductName", meta.product_name),
         build_version_string_entry("ProductVersion", meta.pkg_version),
@@ -419,6 +421,7 @@ mod tests {
             company_name: "RiNotes",
             file_description: "RiNotes Setup",
             internal_name: "rinotes-setup",
+            legal_copyright: "Copyright (c) 2027 zinnphahoai-debug",
             original_filename: "RiNotes-Setup.exe",
             product_name: "RiNotes",
             pkg_version: "0.2.0-rc.1",
@@ -431,6 +434,7 @@ mod tests {
         assert!(contains_subslice(&block, &0x0000_0002u32.to_le_bytes())); // version_ms (0.2)
         assert!(contains_subslice(&block, &utf16_le("VS_VERSION_INFO")));
         assert!(contains_subslice(&block, &utf16_le("RiNotes Setup")));
+        assert!(contains_subslice(&block, &utf16_le("Copyright (c) 2027 zinnphahoai-debug")));
         assert!(contains_subslice(&block, &utf16_le("0.2.0.0")));
         assert!(contains_subslice(&block, &utf16_le("0.2.0-rc.1")));
         assert!(contains_subslice(&block, &utf16_le("RiNotes-Setup.exe")));
@@ -451,6 +455,7 @@ mod tests {
                 company_name: "RiNotes",
                 file_description: "RiNotes",
                 internal_name: "rinotes",
+                legal_copyright: "Copyright (c) 2027 zinnphahoai-debug",
                 original_filename: "rinotes.exe",
                 product_name: "RiNotes",
                 pkg_version: "0.2.0",
@@ -459,6 +464,7 @@ mod tests {
                 company_name: "RiNotes",
                 file_description: "RiNotes Setup",
                 internal_name: "rinotes-setup",
+                legal_copyright: "Copyright (c) 2027 zinnphahoai-debug",
                 original_filename: "RiNotes-Setup.exe",
                 product_name: "RiNotes",
                 pkg_version: "0.2.0",
@@ -485,6 +491,7 @@ mod tests {
             assert_eq!(manifest_rec.1, APP_MANIFEST_ID);
             assert!(manifest_rec.2 > 0);
             assert!(contains_subslice(&res, &utf16_le(meta.file_description)));
+            assert!(contains_subslice(&res, &utf16_le(meta.legal_copyright)));
             assert!(contains_subslice(&res, &utf16_le(meta.original_filename)));
             assert!(contains_subslice(&res, b"PerMonitorV2"));
         }

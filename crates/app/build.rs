@@ -16,6 +16,7 @@ fn main() {
         company_name: "RiNotes",
         file_description: "RiNotes",
         internal_name: "rinotes",
+        legal_copyright: "Copyright (c) 2027 zinnphahoai-debug",
         original_filename: "rinotes.exe",
         product_name: "RiNotes",
         pkg_version: &pkg_version,

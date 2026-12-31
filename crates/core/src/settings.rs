@@ -148,6 +148,10 @@ pub struct AppSettings {
     pub note_border_style: NoteBorderStyle,
     #[serde(default)]
     pub default_font_size: NoteFontSize,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub encrypt_notes: bool,
 }
 
 impl Default for AppSettings {
@@ -164,6 +168,8 @@ impl Default for AppSettings {
             appearance: AppearanceMode::default(),
             note_border_style: NoteBorderStyle::default(),
             default_font_size: NoteFontSize::default(),
+            auto_check_updates: true,
+            encrypt_notes: false,
         }
     }
 }
@@ -334,5 +340,22 @@ mod tests {
     fn default_for_install_mode_controls_startup_flag() {
         assert!(!AppSettings::default_for_install_mode(false).launch_on_startup);
         assert!(AppSettings::default_for_install_mode(true).launch_on_startup);
+    }
+
+    #[test]
+    fn auto_check_updates_defaults_true_and_roundtrips() {
+        let legacy: AppSettings = serde_json::from_str("{}").expect("legacy settings");
+        assert!(legacy.auto_check_updates);
+        assert!(!legacy.encrypt_notes);
+
+        let settings = AppSettings {
+            auto_check_updates: false,
+            encrypt_notes: true,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert!(!parsed.auto_check_updates);
+        assert!(parsed.encrypt_notes);
     }
 }

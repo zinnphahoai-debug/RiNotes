@@ -95,6 +95,7 @@ enum UpdateWorkerMsg {
         result: Result<Option<UpdateInfo>, String>,
     },
     DownloadDone {
+        expected_sha256: String,
         result: Result<PathBuf, String>,
     },
 }
@@ -294,16 +295,7 @@ impl AppController {
         sync_background_timers(&controller.dispatcher);
         refresh_manager_list(&controller.dispatcher);
 
-        // SAFETY: Arms one-shot startup update check and periodic 6-hour background check.
-        unsafe {
-            let _ = SetTimer(Some(owner_hwnd), UPDATE_STARTUP_TIMER_ID, UPDATE_STARTUP_DELAY_MS, None);
-            let _ = SetTimer(
-                Some(owner_hwnd),
-                UPDATE_PERIODIC_TIMER_ID,
-                UPDATE_PERIODIC_INTERVAL_MS,
-                None,
-            );
-        }
+        sync_update_timers(&controller.dispatcher, true);
 
         let has_warnings = !controller
             .dispatcher
@@ -545,9 +537,15 @@ fn handle_event(dispatcher: &Rc<Dispatcher>, event: AppEvent) {
                     let _ = KillTimer(Some(owner_hwnd), UPDATE_STARTUP_TIMER_ID);
                 }
             }
-            start_update_check(dispatcher, false);
+            if dispatcher.state.borrow().settings.auto_check_updates {
+                start_update_check(dispatcher, false);
+            }
         }
-        AppEvent::UpdatePeriodicTimer => start_update_check(dispatcher, false),
+        AppEvent::UpdatePeriodicTimer => {
+            if dispatcher.state.borrow().settings.auto_check_updates {
+                start_update_check(dispatcher, false);
+            }
+        }
         AppEvent::UpdateWorkerReady => handle_update_worker_ready(dispatcher),
     }
 }
@@ -1069,6 +1067,13 @@ fn apply_and_save_settings(dispatcher: &Rc<Dispatcher>, new_settings: AppSetting
     }
 
     sync_background_timers(dispatcher);
+    if prev_settings.auto_check_updates != synced_settings.auto_check_updates {
+        sync_update_timers(dispatcher, false);
+    }
+    let encrypt_toggled = save_err.is_none() && prev_settings.encrypt_notes != synced_settings.encrypt_notes;
+    if encrypt_toggled {
+        save_notes_now(dispatcher);
+    }
 
     if let Some(err) = save_err {
         notify_toast(
@@ -1082,6 +1087,20 @@ fn apply_and_save_settings(dispatcher: &Rc<Dispatcher>, new_settings: AppSetting
             ToastKind::Warning,
             format!("Đã lưu cài đặt nhưng không thể cập nhật khởi động cùng Windows: {err}"),
         );
+    } else if encrypt_toggled {
+        if synced_settings.encrypt_notes {
+            notify_toast(
+                dispatcher,
+                ToastKind::Info,
+                "Đã bật mã hóa DPAPI — ghi chú chỉ giải mã được trên tài khoản Windows này.",
+            );
+        } else {
+            notify_toast(
+                dispatcher,
+                ToastKind::Success,
+                "Đã tắt mã hóa DPAPI — ghi chú đã lưu lại dạng JSON thường.",
+            );
+        }
     } else if let Some(msg) = toast_after {
         notify_toast(dispatcher, ToastKind::Success, msg.to_string());
     }
@@ -1341,7 +1360,13 @@ fn handle_save_timer(dispatcher: &Rc<Dispatcher>) {
         }
     };
     if let Some(file) = maybe_file {
-        let save_failed = dispatcher.state.borrow().store.save_notes(&file).is_err();
+        let save_failed = {
+            let state = dispatcher.state.borrow();
+            state
+                .store
+                .save_notes_with_encryption(&file, state.settings.encrypt_notes)
+                .is_err()
+        };
         if save_failed {
             // Re-arm debouncer so transient locks retry after the standard delay without spinning.
             let mut state = dispatcher.state.borrow_mut();
@@ -1981,7 +2006,13 @@ fn save_notes_now(dispatcher: &Rc<Dispatcher>) {
 }
 
 fn persist_notes_file(dispatcher: &Rc<Dispatcher>, file: &NotesFile, silent: bool) {
-    let err = dispatcher.state.borrow().store.save_notes(file).err();
+    let err = {
+        let state = dispatcher.state.borrow();
+        state
+            .store
+            .save_notes_with_encryption(file, state.settings.encrypt_notes)
+            .err()
+    };
     if let Some(err) = err
         && !silent
     {
@@ -2008,7 +2039,13 @@ fn flush_pending_saves_silent_with_retry(dispatcher: &Rc<Dispatcher>) {
         }
     };
     if let Some(file) = maybe_file {
-        let save_failed = dispatcher.state.borrow().store.save_notes(&file).is_err();
+        let save_failed = {
+            let state = dispatcher.state.borrow();
+            state
+                .store
+                .save_notes_with_encryption(&file, state.settings.encrypt_notes)
+                .is_err()
+        };
         if save_failed && !dispatcher.quitting.get() {
             let mut state = dispatcher.state.borrow_mut();
             let now = monotonic_ms(&state);
@@ -2051,7 +2088,13 @@ fn flush_for_session_end(dispatcher: &Rc<Dispatcher>, ending_session: bool) {
             }
             if state.debouncer.flush_now() {
                 let file = state.collection.to_file();
-                if state.store.save_notes(&file).is_err() && !ending_session {
+                let encrypt = state.settings.encrypt_notes;
+                if state
+                    .store
+                    .save_notes_with_encryption(&file, encrypt)
+                    .is_err()
+                    && !ending_session
+                {
                     state.debouncer.mark_dirty(now_ms);
                 }
             }
@@ -2075,6 +2118,41 @@ fn show_deferred_warnings(dispatcher: &Rc<Dispatcher>) {
     let warnings = std::mem::take(&mut dispatcher.state.borrow_mut().deferred_warnings);
     for warning in warnings {
         notify_toast(dispatcher, ToastKind::Warning, warning);
+    }
+}
+
+fn sync_update_timers(dispatcher: &Rc<Dispatcher>, arm_startup: bool) {
+    let (owner_hwnd, enabled) = {
+        let state = dispatcher.state.borrow();
+        (state.owner_hwnd, state.settings.auto_check_updates)
+    };
+    if owner_hwnd.0.is_null() {
+        return;
+    }
+    // SAFETY: `owner_hwnd` is checked live before managing update timers.
+    unsafe {
+        if !IsWindow(Some(owner_hwnd)).as_bool() {
+            return;
+        }
+        if enabled {
+            if arm_startup {
+                let _ = SetTimer(
+                    Some(owner_hwnd),
+                    UPDATE_STARTUP_TIMER_ID,
+                    UPDATE_STARTUP_DELAY_MS,
+                    None,
+                );
+            }
+            let _ = SetTimer(
+                Some(owner_hwnd),
+                UPDATE_PERIODIC_TIMER_ID,
+                UPDATE_PERIODIC_INTERVAL_MS,
+                None,
+            );
+        } else {
+            let _ = KillTimer(Some(owner_hwnd), UPDATE_STARTUP_TIMER_ID);
+            let _ = KillTimer(Some(owner_hwnd), UPDATE_PERIODIC_TIMER_ID);
+        }
     }
 }
 
@@ -2123,6 +2201,7 @@ fn start_update_check(dispatcher: &Rc<Dispatcher>, manual: bool) {
 fn start_update_download(dispatcher: &Rc<Dispatcher>, info: UpdateInfo) {
     flush_pending_saves_inner(dispatcher, false);
     let version = info.version.clone();
+    let expected_sha256 = info.asset.sha256.clone();
     let (owner_raw, tx, alive, installed_mode) = {
         let mut state = dispatcher.state.borrow_mut();
         if matches!(
@@ -2145,7 +2224,10 @@ fn start_update_download(dispatcher: &Rc<Dispatcher>, info: UpdateInfo) {
 
     std::thread::spawn(move || {
         let result = download_and_prepare_update(&info, APP_VERSION, installed_mode);
-        let _ = tx.send(UpdateWorkerMsg::DownloadDone { result });
+        let _ = tx.send(UpdateWorkerMsg::DownloadDone {
+            expected_sha256,
+            result,
+        });
         if alive.load(Ordering::Acquire) && owner_raw != 0 {
             let hwnd = HWND(owner_raw as *mut c_void);
             // SAFETY: `hwnd` is alive per `alive` flag; posts completion back to the UI thread.
@@ -2223,11 +2305,14 @@ fn handle_update_worker_ready(dispatcher: &Rc<Dispatcher>) {
                     }
                 }
             },
-            UpdateWorkerMsg::DownloadDone { result } => match result {
+            UpdateWorkerMsg::DownloadDone {
+                expected_sha256,
+                result,
+            } => match result {
                 Ok(staged_path) => {
                     flush_pending_saves_inner(dispatcher, false);
                     let installed_mode = dispatcher.state.borrow().installed_mode;
-                    match launch_prepared_update(&staged_path, installed_mode) {
+                    match launch_prepared_update(&staged_path, &expected_sha256, installed_mode) {
                         Ok(()) => {
                             perform_graceful_quit(dispatcher);
                             return;

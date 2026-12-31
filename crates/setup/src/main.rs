@@ -316,11 +316,6 @@ fn wide_array_to_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..len])
 }
 
-fn is_matching_exe_name(path: &Path, expected_name: &str) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(expected_name))
-}
-
 fn query_process_image_path(process: HANDLE) -> Option<PathBuf> {
     let mut buf = vec![0u16; 1024];
     loop {
@@ -404,7 +399,10 @@ fn post_graceful_quit_to_pid(pid: u32) -> bool {
     target.posted > 0
 }
 
-fn stop_running_app(exe_name: &str) -> io::Result<()> {
+fn stop_running_app(expected_exe_path: &Path) -> io::Result<()> {
+    let Some(exe_name) = expected_exe_path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
     // SAFETY: `GetCurrentProcessId` takes no pointers and always succeeds.
     let self_pid = unsafe { GetCurrentProcessId() };
     let mut self_session = 0u32;
@@ -448,7 +446,7 @@ fn stop_running_app(exe_name: &str) -> io::Result<()> {
                 if let Ok(raw_proc) = unsafe { OpenProcess(access, false, pid) } {
                     let proc_handle = OwnedHandle(raw_proc);
                     if let Some(image_path) = query_process_image_path(proc_handle.0)
-                        && is_matching_exe_name(&image_path, exe_name)
+                        && paths_refer_to_same_file(&image_path, expected_exe_path)
                     {
                         let mut exited_cleanly = false;
                         if post_graceful_quit_to_pid(pid) {
@@ -872,11 +870,14 @@ fn run_install(silent: bool, relaunch: bool) -> io::Result<()> {
     }
 
     let paths = resolve_install_paths()?;
+    let settings_path = paths.data_dir.join("settings.json");
+    let settings_exists = settings_path.is_file();
     if !silent {
         let prompt = format!(
             "Bạn có muốn cài đặt RiNotes v{APP_VERSION} vào máy tính này?\n\n\
              Vị trí cài đặt: {}\n\
-             Không cần quyền quản trị (Admin).",
+             Không cần quyền quản trị (Admin).\n\
+             Tùy chọn tự động khởi động cùng Windows có thể đổi bất cứ lúc nào trong Cài đặt.",
             paths.install_dir.display()
         );
         if show_message(&prompt, MB_YESNO | MB_ICONQUESTION) != IDYES {
@@ -884,7 +885,7 @@ fn run_install(silent: bool, relaunch: bool) -> io::Result<()> {
         }
     }
 
-    stop_running_app(APP_EXE_NAME)?;
+    stop_running_app(&paths.app_exe)?;
 
     write_file_atomic(&paths.app_exe, RINOTES_EXE)?;
 
@@ -910,24 +911,41 @@ fn run_install(silent: bool, relaunch: bool) -> io::Result<()> {
 
     register_uninstall_entry(&paths, RINOTES_EXE.len())?;
 
-    let settings_path = paths.data_dir.join("settings.json");
-    let settings_exists = settings_path.is_file();
     let saved_startup = fs::read_to_string(&settings_path)
         .ok()
         .and_then(|json| read_launch_on_startup_from_json(&json));
     let run_entry_exists = has_hkcu_value(RUN_SUBKEY, APP_NAME)?;
-    if should_register_startup(silent, saved_startup, settings_exists, run_entry_exists) {
+    let enable_startup = if !silent && !settings_exists {
+        let choice = show_message(
+            "Bạn có muốn RiNotes tự động khởi động cùng Windows khi đăng nhập?\n\n\
+             (Chọn \"No\" nếu bạn chỉ muốn mở ứng dụng thủ công.)",
+            MB_YESNO | MB_ICONQUESTION,
+        );
+        choice == IDYES
+    } else {
+        should_register_startup(silent, saved_startup, settings_exists, run_entry_exists)
+    };
+    if enable_startup {
         register_startup_entry(&paths.app_exe)?;
+    } else if !silent && !settings_exists {
+        let minimal_settings = b"{\n  \"schema_version\": 1,\n  \"launch_on_startup\": false\n}\n";
+        write_file_atomic(&settings_path, minimal_settings)?;
     }
 
     if !silent || relaunch {
         launch_app(&paths.app_exe, &paths.install_dir)?;
     }
     if !silent {
+        let startup_line = if enable_startup {
+            "• Tự động khởi động cùng Windows: Đã bật (tắt được trong Cài đặt)."
+        } else {
+            "• Tự động khởi động cùng Windows: Đã tắt (bật lại được trong Cài đặt)."
+        };
         let done = format!(
             "Đã cài đặt RiNotes v{APP_VERSION} thành công!\n\n\
              • Biểu tượng RiNotes đã được tạo trên Desktop.\n\
              • Bạn có thể tìm \"RiNotes\" trong Windows Search / Start Menu.\n\
+             {startup_line}\n\
              • Ứng dụng đang chạy trên khay hệ thống (System Tray)."
         );
         let _ = show_message(&done, MB_OK | MB_ICONINFORMATION);
@@ -945,7 +963,7 @@ fn run_uninstall(silent: bool) -> io::Result<()> {
         }
     }
 
-    stop_running_app(APP_EXE_NAME)?;
+    stop_running_app(&paths.app_exe)?;
 
     remove_file_if_exists(&paths.desktop_lnk)?;
     remove_file_if_exists(&paths.start_menu_lnk)?;
