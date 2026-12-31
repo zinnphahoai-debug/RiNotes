@@ -489,16 +489,24 @@ fn verify_authenticode_signer(path: &Path) -> Result<Option<SignerIdentity>, Str
             } else {
                 // SAFETY: `signer` is non-null and owned by the active verify state.
                 let cert_entry = unsafe { WTHelperGetProvCertFromChain(signer, 0) };
-                // SAFETY: Pointer null checks guard `cert_entry`, `pCert`, and `pCertInfo`.
-                if cert_entry.is_null()
-                    || unsafe { (*cert_entry).pCert }.is_null()
-                    || unsafe { (*(*cert_entry).pCert).pCertInfo }.is_null()
-                {
+                let p_cert = if cert_entry.is_null() {
+                    ptr::null()
+                } else {
+                    // SAFETY: `cert_entry` is verified non-null and owned by the active verify state.
+                    unsafe { (*cert_entry).pCert }
+                };
+                let p_cert_info = if p_cert.is_null() {
+                    ptr::null()
+                } else {
+                    // SAFETY: `p_cert` is verified non-null and owned by the active verify state.
+                    unsafe { (*p_cert).pCertInfo }
+                };
+                if p_cert_info.is_null() {
                     Err("Không tìm thấy chứng chỉ lá của tệp cập nhật.".to_string())
                 } else {
-                    // SAFETY: Verified non-null `pCertInfo` points to valid decoded certificate blobs
+                    // SAFETY: Verified non-null `p_cert_info` points to valid decoded certificate blobs
                     // for the lifetime of the active WinVerifyTrust state.
-                    let info = unsafe { &*(*(*cert_entry).pCert).pCertInfo };
+                    let info = unsafe { &*p_cert_info };
                     if info.Issuer.pbData.is_null()
                         || info.Issuer.cbData == 0
                         || info.Subject.pbData.is_null()
