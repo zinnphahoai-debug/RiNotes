@@ -11,7 +11,6 @@ use rinotes_core::settings::{
     AppSettings, MAX_AUTO_HIDE_MINUTES, MIN_AUTO_HIDE_MINUTES, NOTE_SIZE_PRESETS, step_opacity,
 };
 use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
-use rinotes_core::theme::next_theme;
 use rinotes_platform::appearance::is_system_dark_mode;
 use rinotes_platform::monitors::enumerate_monitor_work_areas;
 use rinotes_platform::raii::{OwnedHBrush, OwnedHFont, OwnedHIcon};
@@ -61,7 +60,7 @@ use crate::mgr_paint::{
     D2dManagerRenderer, NotesRenderState, OverlayRenderState, StudioRenderState, ToastRenderState,
 };
 pub use crate::mgr_paint::ToastKind;
-use crate::theme::{create_ui_font, rgb_colorref, scale_dip};
+use crate::theme::{create_ui_font, next_theme, rgb_colorref, scale_dip};
 use crate::to_wide_null;
 
 const MANAGER_WINDOW_CLASS: PCWSTR = w!("RiNotesManagerWindow");

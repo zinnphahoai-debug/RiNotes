@@ -3551,20 +3551,20 @@ impl D2dManagerRenderer {
     ) {
         if let Some(geom) = &self.eye_geom {
             let translate = Matrix3x2 {
-                M11: 1.0,
-                M12: 0.0,
-                M21: 0.0,
-                M22: 1.0,
-                M31: cx,
-                M32: cy,
+                m11: 1.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: 1.0,
+                m31: cx,
+                m32: cy,
             };
             let identity = Matrix3x2 {
-                M11: 1.0,
-                M12: 0.0,
-                M21: 0.0,
-                M22: 1.0,
-                M31: 0.0,
-                M32: 0.0,
+                m11: 1.0,
+                m12: 0.0,
+                m21: 0.0,
+                m22: 1.0,
+                m31: 0.0,
+                m32: 0.0,
             };
             // SAFETY: `rt`, `brush`, and cached `geom` are live; transform is restored to identity
             // immediately after drawing the centered eye geometry.
