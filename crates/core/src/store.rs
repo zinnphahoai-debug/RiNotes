@@ -264,6 +264,31 @@ impl NoteCollection {
     }
 }
 
+/// Prefix for an unchecked checklist item inside plain-text notes.
+pub const CHECKBOX_UNCHECKED: &str = "☐ ";
+/// Prefix for a checked checklist item inside plain-text notes.
+pub const CHECKBOX_CHECKED: &str = "☑ ";
+
+/// Toggles a single line between unchecked (`☐ `), checked (`☑ `), and plain text (adds `☐ `).
+/// Preserves leading indentation and works with Vietnamese UTF-8 text without corrupting IME.
+pub fn toggle_checklist_line(line: &str) -> String {
+    let trimmed_start = line.trim_start_matches([' ', '\t']);
+    let indent_len = line.len() - trimmed_start.len();
+    let indent = &line[..indent_len];
+
+    if let Some(rest) = trimmed_start.strip_prefix("☐ ") {
+        format!("{indent}{CHECKBOX_CHECKED}{rest}")
+    } else if let Some(rest) = trimmed_start.strip_prefix("☑ ") {
+        format!("{indent}{CHECKBOX_UNCHECKED}{rest}")
+    } else if let Some(rest) = trimmed_start.strip_prefix('☐') {
+        format!("{indent}{CHECKBOX_CHECKED}{}", rest.trim_start())
+    } else if let Some(rest) = trimmed_start.strip_prefix('☑') {
+        format!("{indent}{CHECKBOX_UNCHECKED}{}", rest.trim_start())
+    } else {
+        format!("{indent}{CHECKBOX_UNCHECKED}{trimmed_start}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -578,5 +603,15 @@ mod tests {
             crate::settings::MIN_OPACITY
         );
         assert!(store.apply_opacity_to_all(5, 400).is_empty());
+    }
+
+    #[test]
+    fn toggle_checklist_line_handles_vietnamese_and_indentation() {
+        assert_eq!(toggle_checklist_line("Mua cà phê"), "☐ Mua cà phê");
+        assert_eq!(toggle_checklist_line("☐ Mua cà phê"), "☑ Mua cà phê");
+        assert_eq!(toggle_checklist_line("☑ Mua cà phê"), "☐ Mua cà phê");
+        assert_eq!(toggle_checklist_line("  Gọi mẹ"), "  ☐ Gọi mẹ");
+        assert_eq!(toggle_checklist_line("  ☐ Gọi mẹ"), "  ☑ Gọi mẹ");
+        assert_eq!(toggle_checklist_line("☐Việc gấp"), "☑ Việc gấp");
     }
 }

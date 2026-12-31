@@ -1977,7 +1977,55 @@ impl D2dManagerRenderer {
             }
         }
 
-        // 4. Default Opacity (Control-Center vertical slider + Apply to all)
+        // 3b. Editor Font Size (Nhỏ / Vừa / Lớn)
+        if let Some(group) = layout.font_size_group {
+            self.draw_group_card(rt, brush, group, pal);
+            self.draw_text(
+                rt,
+                brush,
+                "Cỡ chữ ghi chú",
+                &self.formats.ui_semibold,
+                RectF::new(
+                    group.left + 14.0,
+                    group.top,
+                    layout.font_size_segments[0].1.left - 12.0,
+                    group.bottom,
+                ),
+                pal.text_primary,
+            );
+            let bar = RectF::new(
+                layout.font_size_segments[0].1.left - 3.0,
+                layout.font_size_segments[0].1.top - 3.0,
+                layout.font_size_segments[2].1.right + 3.0,
+                layout.font_size_segments[2].1.bottom + 3.0,
+            );
+            fill_round_rect(rt, brush, bar, 8.0, pal.bg_control);
+            for (font_size, rect) in &layout.font_size_segments {
+                let active = s.default_font_size == *font_size;
+                let hovered = *state.hover == ManagerHit::SettingFontSize(*font_size);
+                if active {
+                    let sh = RectF::new(rect.left, rect.top + 1.0, rect.right, rect.bottom + 1.0);
+                    fill_round_rect(rt, brush, sh, 6.0, pal.shadow_soft);
+                    fill_round_rect(rt, brush, *rect, 6.0, pal.bg_control_thumb);
+                } else if hovered {
+                    fill_round_rect(rt, brush, *rect, 6.0, pal.bg_hover);
+                }
+                self.draw_text(
+                    rt,
+                    brush,
+                    font_size.label(),
+                    &self.formats.ui_small_center,
+                    *rect,
+                    if active {
+                        pal.text_primary
+                    } else {
+                        pal.text_secondary
+                    },
+                );
+            }
+        }
+
+        // 4. Default Opacity (Control-Center vertical slider — new notes only; each note adjusts individually)
         if let Some(group) = layout.opacity_group {
             self.draw_group_card(rt, brush, group, pal);
             let ppal = PaperPalette::from_theme(&s.default_style.theme);
@@ -1998,49 +2046,16 @@ impl D2dManagerRenderer {
                 brush,
                 &format!("Độ trong suốt mặc định · {pct}%"),
                 &self.formats.ui_semibold,
-                RectF::new(tx, group.top + 16.0, tr, group.top + 38.0),
+                RectF::new(tx, group.top + 18.0, tr, group.top + 40.0),
                 pal.text_primary,
             );
             self.draw_text(
                 rt,
                 brush,
-                "Kéo thanh dọc hoặc cuộn chuột như thanh âm lượng điện thoại để chỉnh độ mờ cho ghi chú mới.",
+                "Chỉ áp dụng cho ghi chú tạo mới.\nMỗi tờ ghi chú chỉnh độ mờ riêng trên thanh công cụ của tờ đó hoặc chuột phải → Độ trong suốt.",
                 &self.formats.ui_small,
-                RectF::new(tx, group.top + 42.0, tr, layout.opacity_apply_all_btn.top - 8.0),
+                RectF::new(tx, group.top + 44.0, tr, group.bottom - 14.0),
                 pal.text_secondary,
-            );
-
-            let btn = layout.opacity_apply_all_btn;
-            let active = *state.hover == ManagerHit::SettingApplyOpacityAll;
-            let press = *state.pressed == ManagerHit::SettingApplyOpacityAll;
-            fill_round_rect(
-                rt,
-                brush,
-                btn,
-                8.0,
-                if press {
-                    pal.bg_press
-                } else if active {
-                    pal.accent_soft
-                } else {
-                    pal.bg_control
-                },
-            );
-            stroke_round_rect(
-                rt,
-                brush,
-                btn,
-                8.0,
-                if active { pal.accent } else { pal.border_hairline },
-                1.0,
-            );
-            self.draw_text(
-                rt,
-                brush,
-                "Áp dụng cho tất cả ghi chú",
-                &self.formats.ui_small_center,
-                btn,
-                pal.text_primary,
             );
         }
 

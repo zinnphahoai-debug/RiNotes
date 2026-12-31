@@ -47,6 +47,38 @@ pub enum NoteBorderStyle {
     Classic,
 }
 
+/// Default editor font size for floating sticky notes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteFontSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl NoteFontSize {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    /// Logical font size in points (`pt`) for the Win32 RichEdit note editor.
+    pub const fn point_size(self) -> i32 {
+        match self {
+            Self::Small => 9,
+            Self::Medium => 10,
+            Self::Large => 12,
+        }
+    }
+
+    /// Vietnamese display label for Studio segmented controls.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Nhỏ",
+            Self::Medium => "Vừa",
+            Self::Large => "Lớn",
+        }
+    }
+}
+
 /// Converts an opacity alpha byte (`0..=255`) into a rounded percentage (`0..=100`).
 pub const fn opacity_to_percent(opacity: u8) -> u8 {
     ((opacity as u32 * 100 + 127) / 255) as u8
@@ -114,6 +146,8 @@ pub struct AppSettings {
     pub appearance: AppearanceMode,
     #[serde(default)]
     pub note_border_style: NoteBorderStyle,
+    #[serde(default)]
+    pub default_font_size: NoteFontSize,
 }
 
 impl Default for AppSettings {
@@ -129,6 +163,7 @@ impl Default for AppSettings {
             auto_hide_minutes: DEFAULT_AUTO_HIDE_MINUTES,
             appearance: AppearanceMode::default(),
             note_border_style: NoteBorderStyle::default(),
+            default_font_size: NoteFontSize::default(),
         }
     }
 }
@@ -263,5 +298,26 @@ mod tests {
         assert_eq!(step_opacity(255, -1), 255 - OPACITY_WHEEL_STEP as u8);
         assert_eq!(step_opacity(MIN_OPACITY, -5), MIN_OPACITY);
         assert_eq!(step_opacity(MIN_OPACITY, 2), MIN_OPACITY + (OPACITY_WHEEL_STEP * 2) as u8);
+    }
+
+    #[test]
+    fn note_font_size_roundtrip_and_defaults() {
+        assert_eq!(NoteFontSize::Small.point_size(), 9);
+        assert_eq!(NoteFontSize::Medium.point_size(), 10);
+        assert_eq!(NoteFontSize::Large.point_size(), 12);
+        assert_eq!(NoteFontSize::Small.label(), "Nhỏ");
+        assert_eq!(NoteFontSize::Medium.label(), "Vừa");
+        assert_eq!(NoteFontSize::Large.label(), "Lớn");
+
+        let legacy: AppSettings = serde_json::from_str("{}").expect("legacy settings");
+        assert_eq!(legacy.default_font_size, NoteFontSize::Medium);
+
+        let settings = AppSettings {
+            default_font_size: NoteFontSize::Large,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let parsed: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed.default_font_size, NoteFontSize::Large);
     }
 }

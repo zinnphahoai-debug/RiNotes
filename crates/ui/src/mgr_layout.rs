@@ -1,6 +1,6 @@
 use rinotes_core::model::{Note, NoteId, Visibility};
 use rinotes_core::settings::{
-    AUTO_HIDE_PRESETS, AppearanceMode, NOTE_SIZE_PRESETS, NoteBorderStyle,
+    AUTO_HIDE_PRESETS, AppearanceMode, NOTE_SIZE_PRESETS, NoteBorderStyle, NoteFontSize,
 };
 use rinotes_core::store::derive_title;
 
@@ -201,8 +201,8 @@ pub enum ManagerHit {
     SettingAppearance(AppearanceMode),
     SettingTheme(String),
     SettingBorderStyle(NoteBorderStyle),
+    SettingFontSize(NoteFontSize),
     SettingOpacitySlider,
-    SettingApplyOpacityAll,
     SettingSizePreset(usize),
     SettingWidthMinus,
     SettingWidthPlus,
@@ -316,6 +316,8 @@ pub struct StudioViewLayout {
     pub theme_swatches: [(String, RectF); 5],
     pub border_group: Option<RectF>,
     pub border_segments: [(NoteBorderStyle, RectF); 2],
+    pub font_size_group: Option<RectF>,
+    pub font_size_segments: [(NoteFontSize, RectF); 3],
     pub opacity_group: Option<RectF>,
     pub opacity_slider_track: RectF,
     pub opacity_apply_all_btn: RectF,
@@ -1092,6 +1094,12 @@ pub fn compute_studio_view(
             (NoteBorderStyle::SoftMac, ZERO_RECT),
             (NoteBorderStyle::Classic, ZERO_RECT),
         ],
+        font_size_group: None,
+        font_size_segments: [
+            (NoteFontSize::Small, ZERO_RECT),
+            (NoteFontSize::Medium, ZERO_RECT),
+            (NoteFontSize::Large, ZERO_RECT),
+        ],
         opacity_group: None,
         opacity_slider_track: ZERO_RECT,
         opacity_apply_all_btn: ZERO_RECT,
@@ -1285,8 +1293,46 @@ fn layout_studio_section_rects(
             ];
             y += border_h + group_gap;
 
-            // 4. Default Opacity (Vertical phone-volume slider + Apply to all button)
-            let op_h = 138.0;
+            // 3b. Editor Font Size (Nhỏ / Vừa / Lớn)
+            let font_h = 54.0;
+            let fg = RectF::from_xywh(left_x, y, left_w, font_h);
+            out.font_size_group = Some(fg);
+            let fseg_w = (left_w * 0.48).clamp(150.0, 210.0);
+            let fseg_bar = RectF::from_xywh(
+                fg.right - inner_pad - fseg_w,
+                fg.center_y() - 14.0,
+                fseg_w,
+                28.0,
+            );
+            let third = (fseg_bar.width() - 6.0) / 3.0;
+            out.font_size_segments = [
+                (
+                    NoteFontSize::Small,
+                    RectF::from_xywh(fseg_bar.left + 3.0, fseg_bar.top + 3.0, third, fseg_bar.height() - 6.0),
+                ),
+                (
+                    NoteFontSize::Medium,
+                    RectF::from_xywh(
+                        fseg_bar.left + 3.0 + third,
+                        fseg_bar.top + 3.0,
+                        third,
+                        fseg_bar.height() - 6.0,
+                    ),
+                ),
+                (
+                    NoteFontSize::Large,
+                    RectF::from_xywh(
+                        fseg_bar.left + 3.0 + third * 2.0,
+                        fseg_bar.top + 3.0,
+                        third,
+                        fseg_bar.height() - 6.0,
+                    ),
+                ),
+            ];
+            y += font_h + group_gap;
+
+            // 4. Default Opacity for new notes (each existing note adjusts opacity individually)
+            let op_h = 116.0;
             let og = RectF::from_xywh(left_x, y, left_w, op_h);
             out.opacity_group = Some(og);
             out.opacity_slider_track = RectF::from_xywh(
@@ -1295,10 +1341,7 @@ fn layout_studio_section_rects(
                 26.0,
                 op_h - 32.0,
             );
-            let btn_left = og.left + inner_pad + 46.0;
-            let btn_w = (og.right - inner_pad - btn_left).clamp(120.0, 228.0);
-            out.opacity_apply_all_btn =
-                RectF::from_xywh(btn_left, og.bottom - 44.0, btn_w, 30.0);
+            out.opacity_apply_all_btn = ZERO_RECT;
             y += op_h + group_gap;
 
             // 5. Default Note Size (3 Presets + Width / Height Steppers)
@@ -1607,11 +1650,13 @@ pub fn hit_test_studio(layout: &StudioViewLayout, x: f32, y: f32) -> ManagerHit 
                     return ManagerHit::SettingBorderStyle(*style);
                 }
             }
+            for (font_size, rect) in &layout.font_size_segments {
+                if rect.contains(x, y) {
+                    return ManagerHit::SettingFontSize(*font_size);
+                }
+            }
             if layout.opacity_slider_track.contains(x, y) {
                 return ManagerHit::SettingOpacitySlider;
-            }
-            if layout.opacity_apply_all_btn.contains(x, y) {
-                return ManagerHit::SettingApplyOpacityAll;
             }
             for (idx, rect) in &layout.size_presets {
                 if rect.contains(x, y) {
@@ -1968,10 +2013,10 @@ mod tests {
         assert_eq!(
             hit_test_studio(
                 &wide_app,
-                wide_app.opacity_apply_all_btn.center_x(),
-                wide_app.opacity_apply_all_btn.center_y()
+                wide_app.font_size_segments[2].1.center_x(),
+                wide_app.font_size_segments[2].1.center_y()
             ),
-            ManagerHit::SettingApplyOpacityAll
+            ManagerHit::SettingFontSize(NoteFontSize::Large)
         );
         assert_eq!(
             hit_test_studio(

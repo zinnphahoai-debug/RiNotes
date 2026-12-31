@@ -1680,11 +1680,8 @@ fn handle_click_hit(hwnd: HWND, hit: ManagerHit, px: i32, py: i32) {
         ManagerHit::SettingBorderStyle(style) => {
             update_and_save_settings(hwnd, |s| s.note_border_style = style);
         }
-        ManagerHit::SettingApplyOpacityAll => {
-            let op = window_state(hwnd).map(|s| s.inner.borrow().settings.default_style.opacity);
-            if let Some(opacity) = op {
-                emit_event(hwnd, ManagerUiEvent::ApplyOpacityToAllNotes(opacity));
-            }
+        ManagerHit::SettingFontSize(font_size) => {
+            update_and_save_settings(hwnd, |s| s.default_font_size = font_size);
         }
         ManagerHit::SettingSizePreset(idx) => {
             if let Some(&(_, w, h)) = NOTE_SIZE_PRESETS.get(idx) {

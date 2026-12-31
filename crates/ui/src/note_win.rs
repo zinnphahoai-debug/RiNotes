@@ -6,8 +6,10 @@ use std::sync::OnceLock;
 
 use rinotes_core::geometry::{BUBBLE_SIZE_DIP, ROLLED_UP_HEIGHT_DIP};
 use rinotes_core::model::{Note, NoteId, NoteRect, Visibility};
-use rinotes_core::settings::{MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH, NoteBorderStyle};
-use rinotes_core::store::{DEFAULT_TITLE_MAX_CHARS, derive_title};
+use rinotes_core::settings::{MIN_NOTE_HEIGHT, MIN_NOTE_WIDTH, NoteBorderStyle, NoteFontSize};
+use rinotes_core::store::{
+    CHECKBOX_UNCHECKED, DEFAULT_TITLE_MAX_CHARS, derive_title, toggle_checklist_line,
+};
 use rinotes_platform::raii::{OwnedHBitmap, OwnedHFont, OwnedHMenu};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -51,9 +53,14 @@ use crate::theme::{
 use crate::to_wide_null;
 
 const NOTE_WINDOW_CLASS: PCWSTR = w!("RiNotesFloatingNoteWindow");
-const EDITOR_FONT_PT: i32 = 10;
 
 // RichEdit message constants declared directly to avoid pulling in `Win32_UI_Controls_RichEdit`.
+const EM_GETSEL: u32 = 0x00B0;
+const EM_SETSEL: u32 = 0x00B1;
+const EM_LINEINDEX: u32 = 0x00BB;
+const EM_LINELENGTH: u32 = 0x00C1;
+const EM_REPLACESEL: u32 = 0x00C2;
+const EM_LINEFROMCHAR: u32 = 0x00C9;
 const EM_SETBKGNDCOLOR: u32 = 0x0443;
 const EM_SETEVENTMASK: u32 = 0x0445;
 const EM_SETTEXTMODE: u32 = 0x0459;
@@ -68,6 +75,8 @@ const CMD_OPEN_MANAGER: usize = 4;
 const CMD_EXPAND_BUBBLE: usize = 5;
 const CMD_OPACITY: usize = 6;
 const CMD_CYCLE_THEME: usize = 7;
+const CMD_INSERT_CHECKLIST: usize = 8;
+const CMD_TOGGLE_CHECKLIST: usize = 9;
 const BUBBLE_DRAG_THRESHOLD_PX: i32 = 5;
 
 static RICHEDIT_INIT: OnceLock<Result<(), String>> = OnceLock::new();
@@ -107,6 +116,7 @@ struct BubbleDragState {
 struct NoteInner {
     editor_hwnd: HWND,
     editor_font: OwnedHFont,
+    font_size: NoteFontSize,
     dpi: u32,
     visibility: Visibility,
     theme_name: String,
@@ -172,6 +182,7 @@ impl NoteWindow {
     pub fn create(
         note: &Note,
         border_style: NoteBorderStyle,
+        font_size: NoteFontSize,
         event_sink: NoteEventSink,
     ) -> windows::core::Result<Self> {
         ensure_richedit_loaded()?;
@@ -195,13 +206,14 @@ impl NoteWindow {
 
         let initial_layout =
             compute_note_layout(window_w, window_h, initial_dpi, rolled_up);
-        let initial_font = create_ui_font(initial_dpi, EDITOR_FONT_PT, false);
+        let initial_font = create_ui_font(initial_dpi, font_size.point_size(), false);
         let state = Box::new(NoteWindowState {
             note_id: note.id.clone(),
             event_sink,
             inner: RefCell::new(NoteInner {
                 editor_hwnd: HWND::default(),
                 editor_font: initial_font,
+                font_size,
                 dpi: initial_dpi,
                 visibility: note.visibility,
                 theme_name: note.style.theme.clone(),
@@ -331,7 +343,7 @@ impl NoteWindow {
             inner.layout = layout;
             inner.suppress_change = true;
             if actual_dpi != initial_dpi {
-                inner.editor_font = create_ui_font(actual_dpi, EDITOR_FONT_PT, false);
+                inner.editor_font = create_ui_font(actual_dpi, inner.font_size.point_size(), false);
             }
             inner.editor_font.0
         });
@@ -623,6 +635,35 @@ impl NoteWindow {
         // SAFETY: `self.hwnd` is valid; request repaint without erasing background.
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    pub fn set_font_size(&self, font_size: NoteFontSize) {
+        let updated = window_state(self.hwnd).and_then(|state| {
+            let mut inner = state.inner.borrow_mut();
+            if inner.font_size == font_size {
+                return None;
+            }
+            inner.font_size = font_size;
+            let new_font = create_ui_font(inner.dpi, font_size.point_size(), false);
+            let font_handle = new_font.0;
+            let editor_hwnd = inner.editor_hwnd;
+            // Keep previous font alive until after `WM_SETFONT` replaces it.
+            let old_font = std::mem::replace(&mut inner.editor_font, new_font);
+            Some((editor_hwnd, font_handle, old_font))
+        });
+        if let Some((editor_hwnd, font_handle, _old_font)) = updated
+            && !editor_hwnd.0.is_null()
+        {
+            // SAFETY: `editor_hwnd` is valid and `font_handle` stays alive in `inner.editor_font`.
+            unsafe {
+                let _ = SendMessageW(
+                    editor_hwnd,
+                    WM_SETFONT,
+                    Some(WPARAM(font_handle.0 as usize)),
+                    Some(LPARAM(1)),
+                );
+            }
         }
     }
 
@@ -938,6 +979,8 @@ fn show_context_menu(hwnd: HWND) {
             return;
         }
     } else if !append_menu_item(menu.get(), CMD_NEW_NOTE, "Tạo ghi chú mới")
+        || !append_menu_item(menu.get(), CMD_INSERT_CHECKLIST, "Chèn mục checklist (☐)")
+        || !append_menu_item(menu.get(), CMD_TOGGLE_CHECKLIST, "Đánh dấu / Bỏ tick dòng")
         || !append_menu_item(menu.get(), CMD_CYCLE_THEME, "Đổi màu giấy")
         || !append_menu_item(menu.get(), CMD_OPACITY, "Độ trong suốt...")
         || !append_menu_item(menu.get(), CMD_COLLAPSE_BUBBLE, "Thu thành bong bóng")
@@ -985,6 +1028,8 @@ fn show_context_menu(hwnd: HWND) {
     match cmd.0 as usize {
         CMD_EXPAND_BUBBLE => emit_event(hwnd, |id| NoteUiEvent::ExpandFromBubble { id }),
         CMD_NEW_NOTE => emit_event(hwnd, |id| NoteUiEvent::NewNoteFrom { id }),
+        CMD_INSERT_CHECKLIST => insert_checklist_at_caret(hwnd),
+        CMD_TOGGLE_CHECKLIST => toggle_checklist_at_caret(hwnd),
         CMD_CYCLE_THEME => emit_event(hwnd, |id| NoteUiEvent::CycleTheme { id }),
         CMD_OPACITY => emit_event(hwnd, |id| NoteUiEvent::OpenOpacityPopup {
             id,
@@ -994,6 +1039,107 @@ fn show_context_menu(hwnd: HWND) {
         CMD_HIDE_NOTE => emit_event(hwnd, |id| NoteUiEvent::HideRequested { id }),
         CMD_OPEN_MANAGER => emit_event(hwnd, |_| NoteUiEvent::OpenManager),
         _ => {}
+    }
+}
+
+fn insert_checklist_at_caret(hwnd: HWND) {
+    let Some(editor_hwnd) = window_state(hwnd).map(|s| s.inner.borrow().editor_hwnd) else {
+        return;
+    };
+    if editor_hwnd.0.is_null() {
+        return;
+    }
+    let wide = to_wide_null(CHECKBOX_UNCHECKED);
+    // SAFETY: `editor_hwnd` is a valid RichEdit control and `wide` is NUL-terminated UTF-16 alive
+    // for the synchronous `EM_REPLACESEL` send; `WPARAM(1)` makes it undoable via Ctrl+Z.
+    unsafe {
+        let _ = SendMessageW(
+            editor_hwnd,
+            EM_REPLACESEL,
+            Some(WPARAM(1)),
+            Some(LPARAM(wide.as_ptr() as isize)),
+        );
+        let _ = SetFocus(Some(editor_hwnd));
+    }
+}
+
+fn toggle_checklist_at_caret(hwnd: HWND) {
+    let Some(editor_hwnd) = window_state(hwnd).map(|s| s.inner.borrow().editor_hwnd) else {
+        return;
+    };
+    if editor_hwnd.0.is_null() {
+        return;
+    }
+    let mut sel_start: u32 = 0;
+    let mut sel_end: u32 = 0;
+    // SAFETY: `editor_hwnd` is valid; `EM_GETSEL` writes two `u32` character offsets on the stack.
+    unsafe {
+        let _ = SendMessageW(
+            editor_hwnd,
+            EM_GETSEL,
+            Some(WPARAM((&mut sel_start as *mut u32) as usize)),
+            Some(LPARAM((&mut sel_end as *mut u32) as isize)),
+        );
+    }
+    // SAFETY: `EM_LINEFROMCHAR`, `EM_LINEINDEX`, and `EM_LINELENGTH` are safe read-only queries.
+    let line_idx = unsafe {
+        SendMessageW(
+            editor_hwnd,
+            EM_LINEFROMCHAR,
+            Some(WPARAM(sel_start as usize)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0;
+    // SAFETY: `EM_LINEINDEX` is a safe read-only query on the valid `editor_hwnd` RichEdit control.
+    let line_start = unsafe {
+        SendMessageW(
+            editor_hwnd,
+            EM_LINEINDEX,
+            Some(WPARAM(line_idx as usize)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0;
+    if line_start < 0 {
+        return;
+    }
+    // SAFETY: `EM_LINELENGTH` is a safe read-only query on the valid `editor_hwnd` RichEdit control.
+    let line_len = unsafe {
+        SendMessageW(
+            editor_hwnd,
+            EM_LINELENGTH,
+            Some(WPARAM(line_start as usize)),
+            Some(LPARAM(0)),
+        )
+    }
+    .0
+    .max(0);
+    let line_end = line_start + line_len;
+
+    let full_text = read_editor_text(editor_hwnd);
+    let utf16: Vec<u16> = full_text.encode_utf16().collect();
+    let start_u = (line_start as usize).min(utf16.len());
+    let end_u = (line_end as usize).clamp(start_u, utf16.len());
+    let line_text = String::from_utf16_lossy(&utf16[start_u..end_u]);
+    let toggled = toggle_checklist_line(&line_text);
+    let toggled_wide = to_wide_null(&toggled);
+
+    // SAFETY: Selects the exact current line and replaces it with undo support (`WPARAM(1)`).
+    unsafe {
+        let _ = SendMessageW(
+            editor_hwnd,
+            EM_SETSEL,
+            Some(WPARAM(start_u)),
+            Some(LPARAM(end_u as isize)),
+        );
+        let _ = SendMessageW(
+            editor_hwnd,
+            EM_REPLACESEL,
+            Some(WPARAM(1)),
+            Some(LPARAM(toggled_wide.as_ptr() as isize)),
+        );
+        let _ = SetFocus(Some(editor_hwnd));
     }
 }
 
@@ -1660,7 +1806,10 @@ unsafe extern "system" fn note_wnd_proc(
                 0 => 96,
                 d => d,
             };
-            let new_font = create_ui_font(new_dpi, EDITOR_FONT_PT, false);
+            let font_pt = window_state(hwnd)
+                .map_or(NoteFontSize::Medium, |s| s.inner.borrow().font_size)
+                .point_size();
+            let new_font = create_ui_font(new_dpi, font_pt, false);
             let updated = window_state(hwnd).map(|state| {
                 let mut inner = state.inner.borrow_mut();
                 inner.dpi = new_dpi;

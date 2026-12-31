@@ -987,6 +987,11 @@ fn handle_manager_event(dispatcher: &Rc<Dispatcher>, event: ManagerUiEvent) {
                         win.set_border_style(synced_settings.note_border_style);
                     }
                 }
+                if prev_settings.default_font_size != synced_settings.default_font_size {
+                    for win in state.note_windows.values() {
+                        win.set_font_size(synced_settings.default_font_size);
+                    }
+                }
                 if let Some(manager) = &state.manager {
                     manager.sync_settings(&synced_settings);
                     if save_err.is_none() && startup_err.is_none() {
@@ -1533,9 +1538,12 @@ fn create_and_show_note_with_content(
     };
 
     save_notes_now(dispatcher);
-    let border_style = dispatcher.state.borrow().settings.note_border_style;
+    let (border_style, font_size) = {
+        let s = dispatcher.state.borrow();
+        (s.settings.note_border_style, s.settings.default_font_size)
+    };
     let sink = make_note_sink(dispatcher);
-    match NoteWindow::create(&note, border_style, sink) {
+    match NoteWindow::create(&note, border_style, font_size, sink) {
         Ok(win) => {
             win.show_and_focus(Visibility::Expanded);
             dispatcher
@@ -1560,7 +1568,7 @@ fn create_and_show_note_with_content(
 
 fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
     let dpi = system_dpi();
-    let (to_restore, clamped_any, border_style) = {
+    let (to_restore, clamped_any, border_style, font_size) = {
         let mut state = dispatcher.state.borrow_mut();
         let ids: Vec<NoteId> = state
             .collection
@@ -1593,7 +1601,12 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
                 items.push(updated.clone());
             }
         }
-        (items, changed, state.settings.note_border_style)
+        (
+            items,
+            changed,
+            state.settings.note_border_style,
+            state.settings.default_font_size,
+        )
     };
 
     if clamped_any {
@@ -1602,7 +1615,7 @@ fn restore_existing_notes(dispatcher: &Rc<Dispatcher>) {
 
     let sink = make_note_sink(dispatcher);
     for note in to_restore {
-        match NoteWindow::create(&note, border_style, sink.clone()) {
+        match NoteWindow::create(&note, border_style, font_size, sink.clone()) {
             Ok(win) => {
                 win.show_no_activate(note.visibility);
                 dispatcher
@@ -1628,11 +1641,12 @@ fn open_or_focus_note_window(
     rect: NoteRect,
     focus: bool,
 ) {
-    let (exists, border_style) = {
+    let (exists, border_style, font_size) = {
         let state = dispatcher.state.borrow();
         (
             state.note_windows.contains_key(&note.id),
             state.settings.note_border_style,
+            state.settings.default_font_size,
         )
     };
     if exists {
@@ -1649,7 +1663,7 @@ fn open_or_focus_note_window(
     }
 
     let sink = make_note_sink(dispatcher);
-    match NoteWindow::create(note, border_style, sink) {
+    match NoteWindow::create(note, border_style, font_size, sink) {
         Ok(win) => {
             if focus {
                 win.show_and_focus(note.visibility);
